@@ -155,3 +155,32 @@ def test_atomic_write_keeps_old_db_on_failure(tmp_path):
     conn = sqlite3.connect(db)
     assert conn.execute("SELECT count(*) FROM tenders").fetchone()[0] == 0
     conn.close()
+
+
+@pytest.mark.parametrize("ribasso,base,awarded,safety,expected", [
+    (0.12, 100_000.0, 88_000.0, None, 12.0),       # fraction: 12% matches, 0.12% does not
+    (0.12, 100_000.0, 99_880.0, None, 0.12),       # genuine 0.12%
+    (0.01, 100_000.0, 99_000.5, None, 0.01),       # ambiguous within 2%: left as is
+    (0.5, 100_000.0, 70_000.0, None, 0.5),         # neither reading matches: left as is
+    (0.10, 110_000.0, 100_000.0, 10_000.0, 10.0),  # discount applies to base - safety only
+    (0.12, 100_000.0, None, None, 0.12),           # no awarded amount: unverifiable
+    (12.0, 100_000.0, 88_000.0, None, 12.0),       # already a percentage
+])
+def test_fix_fraction_ribasso(ribasso, base, awarded, safety, expected):
+    assert fa.fix_fraction_ribasso(ribasso, base, awarded, safety) == pytest.approx(expected)
+
+
+def test_fraction_fix_counted(fixtures, tmp_path):
+    cig, _, auth = fixtures
+    awards = make_zip(tmp_path / "aggiudicazioni_csv.zip", AWARD_HEADER, [
+        ["FAKE000001", "2024-06-01", "AGGIUDICATA", "MINOR PREZZO", "5", "88000", "0,12", ""],
+        ["FAKE000002", "2024-06-02", "AGGIUDICATA", "MINOR PREZZO", "5", "99880", "0,12", ""],
+    ])
+    db = tmp_path / "frac.sqlite"
+    counts = fa.build_tenders_db([cig], awards, auth, db, ["45"])
+    assert counts["ribasso_fraction_fixed"] == 1
+    conn = sqlite3.connect(db)
+    got = dict(conn.execute("SELECT cig, ribasso FROM tenders"))
+    conn.close()
+    assert got["FAKE000001"] == pytest.approx(12.0)
+    assert got["FAKE000002"] == pytest.approx(0.12)

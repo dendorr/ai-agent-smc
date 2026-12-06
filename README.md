@@ -1,416 +1,219 @@
-# AI Agent SMC
+# AI Agent SMC: local tender assistant on ANAC open data
 
-AI Agent SMC is an experimental local multi-agent assistant designed for small and medium manufacturing companies.
+A fully local, air-gapped assistant that helps Italian SMEs bid on public works tenders. Given the
+text of a tender notice (bando), it extracts the key fields, retrieves similar past awarded tenders
+from ANAC public procurement open data, and suggests a ribasso (award discount) with a typical range
+and the resulting offer amount. The LLM only extracts fields and explains the result; every number
+is computed in Python. The output is a draft offer in .docx, marked as non-binding and meant for
+human review. It is served as `agent-gare` through an OpenAI-compatible API and used from Open WebUI.
 
-The system runs on-premise and provides a ChatGPT-like interface for private document analysis, structured spreadsheet analysis, and technical drawing inspection. It is built around Open WebUI, a FastAPI OpenAI-compatible server, local LLM inference, ChromaDB, and SQLite.
+## Results
 
-This repository is a work in progress. It is a technical MVP intended to explore local AI workflows for companies that need to keep their data private.
+Temporal hold-out on public works tenders (CPV division 45): train on awards from 2023-2024
+(n = 35,492), test on 2025 (n = 10,556). Target: ribasso in percentage points. Source:
+`memory/eval_tenders.json`, produced by `scripts/eval_tenders.py`.
 
-## Goals
+| Method | What it predicts | MAE | MedAE | within ±3 pt | within ±5 pt |
+|---|---|---:|---:|---:|---:|
+| global | median of all train rows | 8.76 | 7.61 | 17.6% | 30.6% |
+| group | median by CPV prefix x region, with backoff | 7.85 | 6.36 | 23.9% | 39.5% |
+| knn | k = 20 nearest by log(amount) within CPV-3 (+ procedure) | 8.73 | 7.38 | 21.0% | 34.7% |
+| sem-knn | median of k = 100 nearest by bge-m3 cosine on the subject | 8.30 | 7.06 | 20.9% | 35.6% |
+| **hybrid** | top-200 semantic pool, metadata reweighting, weighted median of top 50 | **7.45** | **6.00** | **26.1%** | **42.6%** |
 
-AI Agent SMC is designed with the following goals:
+MAE by base amount band:
 
-- Run locally without mandatory cloud APIs.
-- Keep company data on-premise.
-- Provide separate specialized agents for different business domains.
-- Support private document analysis with retrieval augmented generation.
-- Support structured analysis of Excel and CSV files.
-- Support technical and CAD-related file inspection.
-- Expose all agents through an OpenAI-compatible API.
-- Integrate with Open WebUI as the user-facing chat interface.
-- Keep the architecture portable across Ollama, vLLM, and SGLang.
+| Method | < 150k (n=848) | 150k-1M (n=7,548) | 1M-5.38M (n=1,919) | > 5.38M (n=241) |
+|---|---:|---:|---:|---:|
+| global | 9.06 | 8.54 | 9.49 | 8.82 |
+| group | 9.03 | 7.71 | 7.86 | **8.18** |
+| knn | 8.45 | 8.59 | 9.34 | 9.27 |
+| sem-knn | 8.64 | 8.09 | 8.90 | 8.90 |
+| hybrid | **7.68** | **7.34** | **7.68** | 8.39 |
+
+Protocol. The sem-knn and hybrid hyperparameters are chosen by grid search on a validation split
+inside the train years (2023 -> 2024) only. The test year is evaluated once, with the tuned
+parameters and the full 2023-2024 train set. Selected hybrid parameters: k = 50, w_cpv = 1,
+w_reg = 3, w_proc = 1, w_imp = 1, beta = 0 (validation MAE 8.11).
+
+### Limits, stated plainly
+
+- The gain over the simple group baseline is about 0.4 points of MAE (7.85 -> 7.45). Useful, not
+  dramatic: ribasso is noisy and depends on things not in the data (number of bidders' strategies,
+  local market, award criterion details).
+- Semantic similarity alone (sem-knn, 8.30) is worse than the CPV x region group median. The
+  embedding helps only as a candidate pool that metadata then reweights.
+- The p25-p75 range shown to the user is often wide. The point estimate should be read together
+  with it, not alone.
+- Above the EU works threshold (> 5.38M euro, n = 241) the hybrid method is worse than the group
+  baseline (8.39 vs 8.18).
+- ANAC data quality:
+  - 2023 has an outsized volume (25,255 ingested awards vs 10,237 in 2024), consistent with a rush
+    of procedures before D.Lgs. 36/2023 took effect.
+  - After the switch to digital procurement in 2024, many awards have a missing or zero ribasso;
+    only rows with 0 < ribasso < 100 are kept.
+  - Some ribasso values are encoded as fractions (0.12 for 12%). `fetch_anac.py` rescales them only
+    when the awarded amount confirms the reading (110 rows in the current build).
+  - Awards are reported late, so the most recent year is under-represented at any given time.
 
 ## Architecture
 
-The project follows a simple local architecture:
-
-```text
-Open WebUI
-    |
-    | OpenAI-compatible API
-    v
-FastAPI agent server
-    |
-    +-- Documents agent
-    +-- Financial agent
-    +-- Drawings agent
-    |
-    +-- ChromaDB vector indexes
-    +-- SQLite structured databases
-    +-- Local LLM backend
+```mermaid
+flowchart TD
+    A[Bando text from the user] --> B[LLM extraction, JSON]
+    B --> C[Python normalisation and validation<br/>each field marked confermato / dedotto / mancante]
+    C --> D[Hybrid retrieval<br/>bge-m3 semantic pool, top 200<br/>reweighted by CPV-3, region, procedure, log amount]
+    D --> E[Python statistics<br/>weighted median, p25-p75, group baseline, offer amount]
+    E --> F[LLM explanation from context only]
+    F --> G{Numeric guard:<br/>any number not in the context?}
+    G -- yes --> H[Templated explanation]
+    G -- no --> I[LLM explanation kept]
+    H --> J[python-docx draft offer]
+    I --> J
+    J --> K[OpenAI-compatible API, FastAPI, model agent-gare]
+    K --> L[Open WebUI]
 ```
 
-Typical development setup:
+Main files:
 
-```text
-Open WebUI -> FastAPI -> Ollama
-```
+| File | Role |
+|---|---|
+| `scripts/datasets/fetch_anac.py` | Download ANAC zips (resumable, sha256 manifest), filter, join, write `memory/tenders.sqlite` |
+| `scripts/datasets/embed_tenders.py` | Embed tender subjects with bge-m3 into `memory/tenders_emb.npz` (resumable) |
+| `scripts/eval_tenders.py` | Temporal hold-out evaluation and hyperparameter tuning, writes `memory/eval_tenders.json` |
+| `scripts/tenders_agent.py` | `agent-gare`: extraction, retrieval, statistics, explanation, .docx draft |
+| `scripts/server.py` | FastAPI server, OpenAI-compatible `/v1/models` and `/v1/chat/completions`, SSE streaming |
+| `scripts/llm_client.py` | Single async client for every LLM call, typed errors |
+| `config/config.py` | All configuration from environment variables / `.env` |
 
-Possible production setup:
+The agent reuses the exact scoring functions of the evaluation (`semantic_pool`, `hybrid_features`,
+`hybrid_select`, `weighted_quantile`), so what is measured is what runs. At inference time all years
+are history, and the tuned parameters are read from `memory/eval_tenders.json` (neutral defaults if
+the evaluation has not been run).
 
-```text
-Open WebUI -> FastAPI -> vLLM or SGLang
-```
+## Design principles
 
-The FastAPI server exposes OpenAI-compatible endpoints so Open WebUI can treat each agent as a selectable model.
+- **Local and air-gapped.** No cloud calls at inference. Ollama in development; in production any
+  OpenAI-compatible server (SGLang, vLLM) behind the same `LLM_BASE_URL`, with no code changes.
+- **The LLM never computes.** Ribasso, percentiles, group baseline and offer amount (safety costs
+  excluded from the discount and added back) are plain Python. The explanation is checked against
+  the context: if it contains any number that is not in the context, it is discarded and a
+  templated sentence is used instead.
+- **Provenance on every field.** Each extracted field is `confermato` (found in the bando text),
+  `dedotto` (returned by the model but not found verbatim) or `mancante`. A missing field also
+  disables its weight in retrieval, so it cannot reward neighbours that miss it too. The marks are
+  shown in the chat answer and in the .docx.
+- **Typed LLM errors.** `llm_client.py` raises `LLMTimeoutError`, `LLMConnectionError`,
+  `LLMResponseError` (all `LLMError`); the agent falls back to the template on failure.
+- **Read-only, validated SQL** in the financial agent: model-generated SQL is parsed with sqlglot,
+  only SELECT is allowed, and it runs on a read-only SQLite connection.
+- **Network exposure.** The server binds to `127.0.0.1` by default. Optional Bearer auth via
+  `AGENT_API_KEY`; the server refuses to start on a non-loopback host without a key.
+- **No personal data.** The ANAC datasets that identify economic operators and people
+  (`aggiudicatari`, `partecipanti`) are never downloaded. Only tender-level and contracting
+  authority data is used.
+- **Raw data never committed.** `data/`, `memory/` and `*.sqlite` are gitignored; only the code that
+  downloads and transforms the data is published.
 
-## Agents
+## Quickstart
 
-### Documents Agent
-
-The documents agent handles general business documents.
-
-Supported formats include:
-
-- PDF
-- DOCX
-- PPTX
-- Markdown
-- TXT
-
-Current and planned capabilities include:
-
-- Native text extraction.
-- OCR fallback for scanned documents.
-- Markdown conversion cache.
-- Metadata-aware retrieval.
-- Filename-aware filtering.
-- Multi-step retrieval for complex questions.
-
-### Financial Agent
-
-The financial agent handles spreadsheets, CSV files, and structured business data.
-
-Supported formats include:
-
-- XLSX
-- XLS
-- CSV
-- TXT
-- Financial PDFs
-
-Main capabilities include:
-
-- Spreadsheet parsing.
-- CSV parsing.
-- SQLite-based structured querying.
-- Retrieval over unstructured financial text.
-- Metadata extraction from tables and worksheets.
-
-The long-term goal is to combine semantic retrieval with strict, safe SQL querying for precise tabular questions.
-
-### Drawings Agent
-
-The drawings agent handles technical and CAD-related files.
-
-Supported and planned formats include:
-
-- DXF
-- DWG through conversion where available
-- STEP / STP
-- IFC
-- STL
-- SVG
-- Technical PDFs
-
-Main capabilities include:
-
-- Technical file parsing.
-- Metadata extraction from drawings.
-- Filename-aware retrieval.
-- Searchable descriptions of CAD and technical documents.
-
-The long-term goal is to provide a local assistant for engineers, designers, and technical teams working with private manufacturing files.
-
-## Repository Structure
-
-```text
-ai-agent-smc/
-├── config/
-│   └── config.py
-├── scripts/
-│   ├── server.py
-│   ├── watcher.py
-│   ├── financial_agent.py
-│   ├── drawings_agent.py
-│   ├── documents_agent.py
-│   ├── semantic_analyzer.py
-│   ├── llm_client.py
-│   ├── multi_step_retrieval.py
-│   ├── nielsen_db_builder.py
-│   └── convert_dwg.py
-├── data/
-│   ├── financial/
-│   ├── drawings/
-│   └── documents/
-├── chroma/
-│   ├── financial/
-│   ├── drawings/
-│   └── documents/
-├── memory/
-├── logs/
-├── markdown_cache/
-├── requirements.txt
-├── setup.sh
-├── .env.example
-└── README.md
-```
-
-The following folders are runtime folders and are ignored by Git:
-
-```text
-data/
-memory/
-markdown_cache/
-chroma/
-logs/
-```
-
-These folders may contain private files, generated indexes, logs, or local runtime state.
-
-## Requirements
-
-Recommended development environment:
-
-- Linux or WSL2 with Ubuntu
-- Python 3.12
-- Docker
-- Ollama
-- Open WebUI
-
-Recommended production environment:
-
-- Linux server
-- NVIDIA GPU
-- Local inference backend such as vLLM or SGLang
-- Open WebUI
-- FastAPI agent server
-
-## Quick Start
-
-Clone the repository:
+Requires Python 3.12, Ollama, and Docker for Open WebUI. Commands run from the repository root.
 
 ```bash
-git clone https://github.com/dendorr/ai-agent-smc.git
-cd ai-agent-smc
-```
-
-Run the setup script:
-
-```bash
-bash setup.sh
-```
-
-Copy the example environment file:
-
-```bash
-cp .env.example .env
-```
-
-Pull the default development models with Ollama:
-
-```bash
-ollama pull qwen2.5:7b
-ollama pull qwen3:0.6b
-```
-
-Start the agent server:
-
-```bash
+python3.12 -m venv ~/ai-env
 source ~/ai-env/bin/activate
-cd scripts
-python server.py
+pip install -r requirements.txt
+
+ollama pull qwen3:4b
+ollama pull bge-m3
+
+cp .env.example .env          # set COMPANY_NAME, COMPANY_ADDRESS, COMPANY_VAT_NUMBER for the .docx header
+
+python scripts/datasets/fetch_anac.py     # ~740 MB download, ~6 min; builds memory/tenders.sqlite
+python scripts/datasets/embed_tenders.py  # ~15 min on an RTX 4050; builds memory/tenders_emb.npz
+python scripts/eval_tenders.py            # prints the results table, writes memory/eval_tenders.json
+
+cd scripts && python server.py            # http://127.0.0.1:8000
 ```
 
-Start the file watcher in another terminal:
+`setup.sh` installs system packages (Tesseract, Ollama) and the virtualenv in one step; its final
+notes still list the older models, use the `ollama pull` commands above.
+
+Open WebUI (Docker):
 
 ```bash
-source ~/ai-env/bin/activate
-cd scripts
-python watcher.py
+docker run -d -p 3000:8080 --add-host=host.docker.internal:host-gateway \
+  -v open-webui:/app/backend/data --name open-webui ghcr.io/open-webui/open-webui:main
 ```
 
-Start Open WebUI:
+In Open WebUI, add an OpenAI connection with URL `http://host.docker.internal:8000/v1` (and the
+`AGENT_API_KEY` if set), then select the model `agent-gare` and paste the text of a bando. Drafts
+are saved to `output/offerte/` (`OFFERS_OUTPUT_DIR`).
+
+Tests (no Ollama or data needed):
 
 ```bash
-docker run -d -p 3000:3000 \
-  --add-host=host.docker.internal:host-gateway \
-  -v open-webui:/app/backend/data \
-  --name open-webui \
-  ghcr.io/open-webui/open-webui:main
+python -m pytest -q tests     # 130 passed
 ```
 
-Configure Open WebUI to use the local OpenAI-compatible endpoint:
+## Hardware tested
 
-```text
-http://127.0.0.1:8000/v1
-```
+- Development: laptop with RTX 4050 6 GB, 16 GB RAM, WSL2 Ubuntu 24.04, Ollama.
+- Production target: office server with RTX 4090 24 GB.
 
-The available agent models are:
+Model choice: `qwen3:4b` for both extraction and explanation, with thinking disabled
+(`LLM_DISABLE_THINKING=true`). In a local benchmark it matched or beat `qwen3.5:4b` and
+`qwen2.5:7b` on JSON extraction accuracy, ran about 5x faster than the 7B model, and fits in 6 GB of
+VRAM next to the embedding model. Embeddings: `bge-m3` (multilingual, handles Italian tender
+subjects). Larger models (for example `qwen3:14b`) are a configuration change on the 4090.
 
-```text
-agent-documents
-agent-financial
-agent-drawings
-```
+## Data and licenses
 
-## Configuration
+Tender data comes from the ANAC open data portal (https://dati.anticorruzione.it/opendata):
+datasets `cig-YYYY`, `aggiudicazioni`, `stazioni-appaltanti`.
 
-Configuration is handled through environment variables.
+Contains data from ANAC, © Autorità Nazionale Anticorruzione. The license is assumed to be
+CC BY-SA 4.0 (not yet confirmed against the portal; some catalogues list CC BY 4.0). See
+[DATA_LICENSES.md](DATA_LICENSES.md) for details, what is and is not in this repository, and the
+personal-data policy.
 
-Start from the example file:
+## Other agents
 
-```bash
-cp .env.example .env
-```
+The same server exposes three earlier agents over company documents, indexed into ChromaDB by
+`scripts/watcher.py`:
 
-Main variables:
+- `agent-documents` (`scripts/documents_agent.py`): question answering over general business
+  documents (PDF, Office, Markdown), with optional OCR.
+- `agent-financial` (`scripts/financial_agent.py`): spreadsheets and CSV loaded into SQLite;
+  questions answered via model-generated SQL under the read-only guard described above.
+- `agent-drawings` (`scripts/drawings_agent.py`): technical drawings and CAD files (DXF, STL, IFC;
+  DWG via `scripts/convert_dwg.py`).
 
-```env
-LLM_BASE_URL=http://localhost:11434/v1
-LLM_API_KEY=ollama-no-key
-
-LLM_MODEL_MAIN=qwen2.5:7b
-LLM_MODEL_FAST=qwen3:0.6b
-EMBED_MODEL=nomic-embed-text
-
-AGENT_PORT=8000
-
-CHUNK_SIZE=600
-CHUNK_OVERLAP=60
-
-OCR_ENABLED=true
-OCR_MODEL=glm-ocr
-
-MULTI_STEP_ENABLED=true
-MULTI_STEP_MAX_ROUNDS=1
-MULTI_STEP_MIN_CONTEXT_LEN=100
-```
-
-For production deployments, override these values through `.env`, systemd, Docker, or shell exports.
-
-## OpenAI-Compatible API
-
-The FastAPI server exposes OpenAI-compatible endpoints.
-
-### Health Check
-
-```http
-GET /health
-```
-
-### Models
-
-```http
-GET /v1/models
-```
-
-Expected model IDs:
-
-```text
-agent-documents
-agent-financial
-agent-drawings
-```
-
-### Chat Completions
-
-```http
-POST /v1/chat/completions
-```
-
-Example request:
-
-```json
-{
-  "model": "agent-documents",
-  "messages": [
-    {
-      "role": "user",
-      "content": "Summarize the uploaded company presentation."
-    }
-  ],
-  "stream": true
-}
-```
-
-## Data Privacy
-
-This project is designed for local and on-premise usage.
-
-The repository should not contain private company documents, customer data, financial data, CAD files, generated vector indexes, logs, or local environment files.
-
-Do not commit:
-
-- Private documents.
-- Customer data.
-- Financial data.
-- CAD files from real projects.
-- Generated ChromaDB indexes.
-- Runtime memory files.
-- Logs containing prompts or document excerpts.
-- Local `.env` files.
-
-The `.env.example` file is safe to commit because it contains only example values.
-
-## Current Limitations
-
-This project is under active development.
-
-Known limitations:
-
-- The codebase is being refactored for readability and maintainability.
-- Some retrieval modules are experimental.
-- OCR and vision-based parsing require further hardening.
-- SQL generation must be protected by a stricter validator before production use.
-- CAD parsing coverage depends on the file format and available local converters.
-- Production deployment needs stronger security defaults.
-- Automated tests and CI are still missing.
+These agents need their own data under `data/` and are not required for `agent-gare`.
 
 ## Roadmap
 
-Near-term improvements:
+- Semantic chunking for the document agents (paragraph and sentence boundaries).
+- Conversation-aware retrieval: refine a suggestion across follow-up messages.
+- TED (EU) notices as input for above-threshold tenders.
+- 3D similar-part search (Thingi10K, download script only).
+- Invoice parsing (Mendeley invoice dataset, CC BY).
 
-- Clean and format all Python and shell files.
-- Add a reproducible Docker Compose setup.
-- Add a Makefile for common commands.
-- Add linting and formatting configuration.
-- Add basic tests.
-- Add GitHub Actions for CI.
-- Add configurable CORS.
-- Add optional API key authentication.
-- Add a strict SQL validator for LLM-generated queries.
-- Add hybrid retrieval with vector search and lexical search.
-- Improve citation and source reporting in answers.
-- Improve CAD metadata extraction.
-- Improve OCR parser modularity.
+## License
 
-Production-oriented improvements:
+No open-source license has been selected yet. The code is source-available for portfolio and
+demonstration purposes; all rights are reserved. Third-party data keeps its own license
+(see above).
 
-- Benchmark Ollama, vLLM, and SGLang on target hardware.
-- Evaluate larger local models.
-- Add safer logging.
-- Add deployment documentation for Linux servers.
-- Add backup and restore strategy for indexes and runtime data.
-- Add monitoring for latency, errors, and model performance.
+## Sintesi in italiano
 
-## Development Notes
-
-Code should use English for:
-
-- File names.
-- Function names.
-- Variable names.
-- Comments.
-- Docstrings.
-- Internal logs.
-
-User-facing prompts and responses can be localized depending on the deployment context.
-
-## License and Usage
-
-This project is currently source-available for portfolio and demonstration purposes.
-
-No open-source license has been selected yet.
-
-Unless a license file is added later, all rights are reserved and the code is not licensed for commercial reuse, redistribution, or derivative works.
+Assistente per gare d'appalto di lavori pubblici, completamente locale. Dato il testo di un bando,
+estrae i dati principali (oggetto, CPV, importo, oneri della sicurezza, regione, procedura, stazione
+appaltante) segnando ciascuno come confermato, dedotto o mancante; cerca gare simili già aggiudicate
+negli open data ANAC; suggerisce un ribasso (mediana pesata) con intervallo tipico e l'importo
+dell'offerta. I calcoli sono tutti in Python, il modello linguistico estrae e spiega soltanto, e
+una spiegazione con numeri non presenti nei dati viene scartata. Il risultato è una bozza di
+offerta in .docx da verificare, non vincolante. Sul 2025 (10.556 gare) l'errore medio è di 7,45
+punti di ribasso, contro 7,85 del riferimento per CPV e regione: un miglioramento reale ma
+contenuto. Nessun dato personale (aggiudicatari, partecipanti) viene scaricato e nessun dato grezzo
+è incluso nel repository.

@@ -20,12 +20,16 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config.config import (  # noqa: E402
     LLM_API_KEY,
     LLM_BASE_URL,
+    LLM_DISABLE_THINKING,
     LLM_ROUTING_TIMEOUT_SECONDS,
     LLM_TIMEOUT_SECONDS,
     OCR_TIMEOUT_SECONDS,
 )
 
 logger = logging.getLogger("llm_client")
+
+# Extra kwargs for text chat calls; see LLM_DISABLE_THINKING in config.
+_THINKING_KWARGS = {"reasoning_effort": "none"} if LLM_DISABLE_THINKING else {}
 
 class LLMError(Exception):
     """Base error for LLM calls. user_message is safe to show to end users."""
@@ -129,6 +133,7 @@ async def chat_complete(
             temperature=temperature,
             max_tokens=max_tokens,
             timeout=timeout if timeout is not None else LLM_TIMEOUT_SECONDS,
+            **_THINKING_KWARGS,
         )
         content = response.choices[0].message.content
         if not content:
@@ -163,6 +168,7 @@ async def chat_complete_stream(
             max_tokens=max_tokens,
             stream=True,
             timeout=LLM_TIMEOUT_SECONDS,
+            **_THINKING_KWARGS,
         )
 
         async for chunk in stream:

@@ -109,6 +109,32 @@ def is_framework_call_off(text: str) -> bool:
     return "ACCORDO QUADRO" in upper and ("ADESIONE" in upper or "APPALTO SPECIFICO" in upper)
 
 
+def _award_consistent(ribasso: float, base: float, awarded: float, safety: float | None) -> bool:
+    """True if awarded is within 2% of base discounted by ribasso percent.
+
+    Safety costs (importo_sicurezza) are not subject to the discount, so the
+    variant that discounts only base - safety is accepted too.
+    """
+    expected = [base * (1 - ribasso / 100)]
+    if safety and 0 < safety < base:
+        expected.append((base - safety) * (1 - ribasso / 100) + safety)
+    return any(abs(e - awarded) <= 0.02 * awarded for e in expected)
+
+
+def fix_fraction_ribasso(ribasso: float, base: float | None, awarded: float | None,
+                         safety: float | None = None) -> float:
+    """Return ribasso * 100 when it was evidently written as a fraction (0.12 for 12%).
+
+    Applied only when the awarded amount matches the x100 reading and not the
+    literal one; ambiguous or unverifiable values are returned unchanged.
+    """
+    if not 0 < ribasso < 1 or not base or not awarded or awarded <= 0:
+        return ribasso
+    if _award_consistent(ribasso * 100, base, awarded, safety) and not _award_consistent(ribasso, base, awarded, safety):
+        return ribasso * 100
+    return ribasso
+
+
 def iter_zip_csv(zip_path: Path, required: list[str]):
     """Yield rows (dict, lower-case keys) from the first CSV in a zip, streaming."""
     with zipfile.ZipFile(zip_path) as archive:
@@ -305,6 +331,11 @@ def join_awards(zip_path: Path, cigs: dict[str, dict], authorities: dict, counts
     tenders = []
     for cig, award in best.items():
         record = {**cigs[cig], **award}
+        fixed = fix_fraction_ribasso(record["ribasso"], record["importo_base"],
+                                     record["importo_aggiudicazione"], record["importo_sicurezza"])
+        if fixed != record["ribasso"]:
+            counts["ribasso_fraction_fixed"] += 1
+            record["ribasso"] = fixed
         natura, auth_province = authorities.get(record["ente_cf"], ("", ""))
         record["ente_natura"] = natura
         record["provincia"] = record["provincia"] or auth_province
@@ -356,7 +387,7 @@ def build_tenders_db(
     """Run filter + join + write. Return per-step counts."""
     counts: dict[str, int] = {k: 0 for k in (
         "cig_rows", "cig_cpv_match", "cig_competitive", "cig_positive_amount", "cig_not_call_off",
-        "award_rows", "award_cig_match", "award_aggiudicata", "award_ribasso_valid",
+        "award_rows", "award_cig_match", "award_aggiudicata", "award_ribasso_valid", "ribasso_fraction_fixed",
     )}
     authorities = load_authorities(authorities_zip)
     counts["authorities"] = len(authorities)

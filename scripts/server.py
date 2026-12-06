@@ -1,10 +1,11 @@
 """Multi-agent OpenAI-compatible API server.
 
-This server exposes three local agents through OpenAI-compatible endpoints:
+This server exposes four local agents through OpenAI-compatible endpoints:
 
 - agent-drawings: technical drawings and CAD-related files
 - agent-financial: spreadsheets, CSV files, and financial documents
 - agent-documents: general business documents
+- agent-gare: public tenders, ribasso suggestion and offer draft
 
 The server is designed to be used behind Open WebUI and a local LLM backend
 such as Ollama, vLLM, or SGLang.
@@ -87,12 +88,17 @@ AGENT_DESCRIPTIONS = {
         "Business documents: PDF, PPTX, Word, Markdown, reports, "
         "presentations, and manuals"
     ),
+    "agent-gare": (
+        "Gare d'appalto: dal testo di un bando suggerisce il ribasso sulla base "
+        "di gare simili ANAC e prepara una bozza di offerta .docx"
+    ),
 }
 
 AGENT_MODULES = {
     "agent-drawings": "drawings_agent",
     "agent-financial": "financial_agent",
     "agent-documents": "documents_agent",
+    "agent-gare": "tenders_agent",
 }
 
 AGENTS: dict[str, Any] = {}
@@ -170,7 +176,13 @@ def _is_loopback_host(host: str) -> bool:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Close the shared LLM client during shutdown."""
+    """Prewarm agent caches at startup; close the shared LLM client during shutdown."""
+    if "agent-gare" in AGENTS:
+        try:
+            rows = await asyncio.to_thread(AGENTS["agent-gare"].warmup)
+            logger.info("agent-gare warmed up with %s tender rows", f"{rows:,}")
+        except Exception as exc:
+            logger.error("agent-gare warmup failed, will load on first request: %s", exc)
     yield
 
     try:

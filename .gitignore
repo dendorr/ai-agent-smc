@@ -5,6 +5,7 @@ markdown_cache/
 chroma/
 logs/
 kiwix/
+output/
 
 # Databases and generated indexes
 *.db

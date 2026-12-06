@@ -64,7 +64,7 @@ Production: office server, RTX 4090 24GB.
 - Server: FastAPI async, port 8000, SSE streaming
 - Interface: Open WebUI (Docker), port 3000
 - Vector DB: ChromaDB + bge-m3 embeddings (1024-dim), collections opened via scripts/embeddings.py open_collection
-- Models: qwen2.5:7b (main), qwen3:0.6b (routing/fast), under re-evaluation
+- Models: qwen3:4b (main and routing/fast), thinking disabled via reasoning_effort="none"
 - Output format: .docx via python-docx
 
 ---
@@ -180,9 +180,8 @@ Custom web UI. Only after Step 2 is stable.
 
 ## Models
 No fine-tuning required. Structured extraction + calculation + document generation does not need a specialized model — it needs good retrieval context.
-- qwen2.5:7b: current main, handles Italian documents well
+- qwen3:4b: current main and fast model (dev); beat qwen3.5:4b on JSON/SQL bench; thinking off via LLM_DISABLE_THINKING
 - qwen3:14b: candidate for complex reasoning, use on RTX 4090
-- qwen3:0.6b: routing and entity extraction only
 - Model choice is under re-evaluation.
 
 For JSON extraction always use chat_complete_json with a clear schema in the prompt.
@@ -192,8 +191,9 @@ For JSON extraction always use chat_complete_json with a clear schema in the pro
 ## Environment variables
 LLM_BASE_URL=http://localhost:11434/v1
 LLM_API_KEY=ollama-no-key
-LLM_MODEL_MAIN=qwen2.5:7b
-LLM_MODEL_FAST=qwen3:0.6b
+LLM_MODEL_MAIN=qwen3:4b
+LLM_MODEL_FAST=qwen3:4b
+LLM_DISABLE_THINKING=true
 EMBED_MODEL=bge-m3
 AGENT_HOST=127.0.0.1
 AGENT_PORT=8000
