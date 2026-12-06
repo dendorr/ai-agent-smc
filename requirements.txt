@@ -66,3 +66,4 @@ onnxruntime
 
 # Numeric processing
 numpy
+scikit-learn  # eval_tenders.py gbm method

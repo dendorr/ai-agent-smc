@@ -171,3 +171,79 @@ def test_main_with_embedding_cache(db, tmp_path):
     assert report["tuned"]["hybrid"]["params"]["k"] in et.HYBRID_GRID["k"]
     assert report["results"]["sem-knn"]["overall"]["n"] == 3
     assert report["results"]["hybrid"]["overall"]["n"] == 3
+
+
+# gbm: synthetic rows with every bando-time column, two topics with different ribasso.
+
+def full_row(i, topic, anno):
+    return {"cig": f"G{anno}{i:04d}", "anno": anno, "cpv": "45233140-2" if topic else "45454000-4",
+            "regione": "NORD" if topic else "SUD", "tipo_procedura": "PROCEDURA APERTA",
+            "criterio": "MINOR PREZZO", "ente_natura": "COMUNE", "ente_cf": f"E{i % 7}",
+            "data_pubblicazione": f"{anno}-{1 + i % 12:02d}-{1 + i % 28:02d}",
+            "oggetto": "ACCORDO QUADRO STRADE" if i % 5 == 0 else "STRADE",
+            "importo_base": 100_000.0 + 1000 * i, "importo_sicurezza": 2000.0,
+            "ribasso": 10.0 if topic else 30.0, "n_offerte": 5, "importo_aggiudicazione": 90_000.0,
+            "data_aggiudicazione": f"{anno}-12-31"}
+
+
+def gbm_split(n=40):
+    train = [full_row(i, i % 2, 2023) for i in range(n)]
+    test = [full_row(i, i % 2, 2025) for i in range(6)]
+    vecs = lambda rows: np.array([unit(5 if r["regione"] == "NORD" else 85) for r in rows])  # noqa: E731
+    return train, test, vecs(train), vecs(test)
+
+
+HYB = {"k": 10, "w_cpv": 1.0, "w_reg": 1.0, "w_proc": 0.0, "w_imp": 0.0, "beta": 0.0}
+
+
+def test_gbm_features_exclude_post_award_fields():
+    names = et.gbm_feature_names()
+    assert not set(names) & set(et.POST_AWARD_FIELDS)
+    train, test, tv, sv = gbm_split()
+    _, x = et.gbm_dataset(train, test, tv, sv, HYB)
+    # Scrambling post-award fields of the predicted rows must not change their features.
+    scrambled = [{**r, "ribasso": 99.0, "n_offerte": 1, "importo_aggiudicazione": 1.0,
+                  "data_aggiudicazione": "2099-01-01"} for r in test]
+    _, x2 = et.gbm_dataset(train, scrambled, tv, sv, HYB)
+    np.testing.assert_array_equal(x, x2)
+    assert x.shape == (len(test), len(names))
+
+
+def test_gbm_train_neighbours_exclude_self_and_siblings():
+    # Each row's own ribasso is unique: if self leaked, nb_median would equal it.
+    train, _, tv, _ = gbm_split()
+    train = [{**r, "ribasso": float(i), "ente_cf": f"E{i}"} for i, r in enumerate(train)]
+    nb = et.neighbour_columns(train, train, tv, tv, {**HYB, "k": 1}, exclude_self=True)
+    assert not np.any(nb["nb_median"] == np.arange(len(train)))
+
+
+def test_gbm_tune_and_predict_run():
+    train, test, tv, sv = gbm_split()
+    grid = {"learning_rate": (0.1,), "max_leaf_nodes": (15,), "min_samples_leaf": (5,)}
+    tuned = et.tune_gbm(train[:30], train[30:], tv[:30], tv[30:], HYB, grid=grid)
+    assert tuned["params"] == {"learning_rate": 0.1, "max_leaf_nodes": 15, "min_samples_leaf": 5}
+    assert len(tuned["importance"]) == 10
+    preds = et.predict_gbm(train, test, tv, sv, HYB, tuned["params"], et.GBM_VARIANTS)
+    assert set(preds) == {"gbm", "gbm-nocrit"}
+    assert all(len(p) == len(test) and np.all(np.isfinite(p)) for p in preds.values())
+
+
+def test_drop_features_blanks_only_named_columns():
+    x = np.ones((3, len(et.gbm_feature_names())))
+    out = et.drop_features(x, ("criterio",))
+    col = et.gbm_feature_names().index("criterio")
+    assert (out[:, col] == 0).all() and out.sum() == x.sum() - 3 and (x == 1).all()
+
+
+def test_paired_bootstrap():
+    actual = [0.0] * 200
+    rng = np.random.default_rng(1)
+    noisy = rng.normal(0, 5, size=200)
+    preds = {"a": [1.0] * 200, "b": [3.0] * 200, "c": noisy.tolist()}
+    ci, diffs = et.paired_bootstrap(actual, preds, [("a", "b"), ("a", "missing")], n_boot=500, seed=0)
+    # Constant errors: every resample has the same MAE, so the CI collapses.
+    assert ci["a"] == [1.0, 1.0] and ci["b"] == [3.0, 3.0]
+    assert diffs == {("a", "b"): {"diff": -2.0, "ci": [-2.0, -2.0]}}
+    lo, hi = ci["c"]
+    assert lo < np.abs(noisy).mean() < hi and hi - lo < 2
+    assert et.paired_bootstrap(actual, preds, [], n_boot=500, seed=0)[0] == ci  # fixed seed

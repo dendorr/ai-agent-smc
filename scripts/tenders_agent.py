@@ -4,9 +4,12 @@ Pipeline:
   1. The fast model extracts the bando fields as JSON; Python validates and
      normalises them and marks each one confermato / dedotto / mancante.
   2. Similar past tenders are retrieved with the hybrid scoring shared with
-     eval_tenders.py (all years are history at inference time). Python
-     computes the suggested ribasso, the p25/p75 range, the group baseline and
-     the offer amount. The LLM never does arithmetic.
+     eval_tenders.py (all years are history at inference time). The suggested
+     ribasso is the gbm point estimate (same features as eval_tenders.py,
+     model fitted on all years and cached in TENDERS_GBM_PATH); the hybrid
+     neighbours give the similar-tenders table, their median and the p25/p75
+     range. Without a usable model the hybrid median is the suggestion.
+     Python computes every number. The LLM never does arithmetic.
   3. The main model explains the suggestion from the context only; any number
      in its text that is not in the context discards the explanation in favour
      of a templated sentence.
@@ -16,6 +19,7 @@ Pipeline:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -23,6 +27,8 @@ import os
 import re
 import sqlite3
 import sys
+import time
+import unicodedata
 import uuid
 from collections import OrderedDict
 from datetime import datetime
@@ -37,27 +43,37 @@ from config.config import (  # noqa: E402
     COMPANY_ADDRESS,
     COMPANY_NAME,
     COMPANY_VAT_NUMBER,
+    EMBED_MODEL,
     LLM_MODEL_FAST,
     LLM_MODEL_MAIN,
     OFFERS_OUTPUT_DIR,
     TENDERS_DB_PATH,
     TENDERS_EMB_PATH,
     TENDERS_EVAL_PATH,
+    TENDERS_GBM_PATH,
 )
 import eval_tenders as et  # noqa: E402
 from llm_client import LLMError, chat_complete, chat_complete_json  # noqa: E402
 
 logger = logging.getLogger("tenders_agent")
 
-FIELDS = ("oggetto", "cpv", "importo_base", "importo_sicurezza", "regione", "tipo_procedura", "ente")
+FIELDS = ("oggetto", "cpv", "importo_base", "importo_sicurezza", "regione", "tipo_procedura", "criterio",
+          "ente", "ente_natura")
 LABELS = {
     "oggetto": "Oggetto", "cpv": "CPV", "importo_base": "Importo a base d'asta",
     "importo_sicurezza": "Oneri della sicurezza", "regione": "Regione",
-    "tipo_procedura": "Tipo di procedura", "ente": "Stazione appaltante",
+    "tipo_procedura": "Tipo di procedura", "criterio": "Criterio di aggiudicazione",
+    "ente": "Stazione appaltante", "ente_natura": "Natura giuridica dell'ente",
 }
 CONFIRMED, INFERRED, MISSING = "confermato", "dedotto", "mancante"
 # Used only when eval_tenders.py has not been run yet; neutral weights.
 DEFAULT_PARAMS = {"k": 50, "w_cpv": 1.0, "w_reg": 1.0, "w_proc": 1.0, "w_imp": 1.0, "beta": 0.0}
+DEFAULT_GBM_PARAMS = {"learning_rate": 0.05, "max_leaf_nodes": 63, "min_samples_leaf": 100}
+# (keywords the bando may use, keywords of the matching DB values); DB values are ANAC's wording.
+CRITERIO_CLASSES = (
+    (("MINOR PREZZO", "PREZZO PIU BASSO", "MASSIMO RIBASSO"), ("MINOR PREZZO", "PREZZO PIU BASSO")),
+    (("QUALITA", "ECONOMICAMENTE PIU VANTAGGIOSA", "OEPV"), ("QUALITA PREZZO",)),
+)
 TOP_SHOWN = 5
 CPV_RE = re.compile(r"^(\d{8})(?:-(\d))?$")
 NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
@@ -67,18 +83,20 @@ ENTE_SUFFIX_RE = re.compile(r"(?:\s*,\s*provincia di\s|\s+-\s*ufficio\b)[^,]*$",
 EXTRACT_SYSTEM = """Sei un assistente che estrae dati da bandi di gara per lavori pubblici.
 Rispondi SOLO con un oggetto JSON con queste chiavi:
 {"oggetto": str|null, "cpv": str|null, "importo_base": str|null, "importo_sicurezza": str|null,
- "regione": str|null, "tipo_procedura": str|null, "ente": str|null}
+ "regione": str|null, "tipo_procedura": str|null, "criterio": str|null, "ente": str|null}
 - oggetto: descrizione dei lavori
 - cpv: codice CPV (es. 45233140-2)
 - importo_base: importo complessivo a base d'asta in euro, come scritto nel testo
 - importo_sicurezza: oneri della sicurezza non soggetti a ribasso, come scritti nel testo
 - regione: regione italiana del luogo dei lavori o della stazione appaltante
 - tipo_procedura: tipo di procedura di gara
+- criterio: criterio di aggiudicazione come scritto nel testo (es. "minor prezzo", "offerta economicamente più vantaggiosa")
 - ente: stazione appaltante
 Usa null per ogni dato assente. Non inventare valori."""
 
 EXPLAIN_SYSTEM = """Sei un consulente per gare d'appalto. Spiega in italiano, in 3-5 frasi,
-il ribasso suggerito nel contesto fornito: su quante gare simili si basa, l'intervallo,
+il ribasso suggerito nel contesto fornito: il valore stimato dal modello statistico (se presente),
+la mediana delle gare simili e su quante gare si basa, l'intervallo tipico,
 il confronto con il riferimento per CPV e regione.
 Cita dati del bando mancanti o dedotti SOLO se elencati nella riga "Campi non confermati";
 se la riga dice "nessuno", non parlare di dati mancanti o dedotti.
@@ -165,20 +183,76 @@ def load_history() -> dict:
         regions = [r[0] for r in conn.execute("SELECT DISTINCT regione FROM tenders WHERE regione IS NOT NULL")]
         procedures = [r[0] for r in conn.execute(
             "SELECT DISTINCT tipo_procedura FROM tenders WHERE tipo_procedura IS NOT NULL")]
+        criteri = [r[0] for r in conn.execute(
+            "SELECT criterio FROM tenders WHERE criterio != '' GROUP BY criterio ORDER BY COUNT(*) DESC")]
+        # Most frequent natura per ente name (ascending count: the last write wins).
+        ente_natura = {_fold(name): natura for name, natura in conn.execute(
+            "SELECT ente_nome, ente_natura FROM tenders WHERE ente_nome IS NOT NULL AND ente_natura != '' "
+            "GROUP BY ente_nome, ente_natura ORDER BY COUNT(*)")}
     finally:
         conn.close()
     rows = et.load_rows(Path(TENDERS_DB_PATH), years)
     cigs, vectors = load_index(Path(TENDERS_EMB_PATH))
     embedded = set(cigs.tolist())
     rows = [r for r in rows if r["cig"] in embedded]  # rows added after the last embed run are skipped
-    params = DEFAULT_PARAMS
+    params, gbm_params = DEFAULT_PARAMS, DEFAULT_GBM_PARAMS
     if Path(TENDERS_EVAL_PATH).exists():
-        params = json.loads(Path(TENDERS_EVAL_PATH).read_text())["tuned"]["hybrid"]["params"]
+        tuned = json.loads(Path(TENDERS_EVAL_PATH).read_text())["tuned"]
+        params = tuned["hybrid"]["params"]
+        gbm_params = tuned.get("gbm", {}).get("params", gbm_params)
     else:
-        logger.warning("%s missing, using default hybrid params", TENDERS_EVAL_PATH)
-    _history = {"rows": rows, "vectors": et.align_vectors(rows, cigs, vectors) if rows else vectors,
-                "params": params, "regions": regions, "procedures": procedures}
+        logger.warning("%s missing, using default hybrid and gbm params", TENDERS_EVAL_PATH)
+    history = {"rows": rows, "vectors": et.align_vectors(rows, cigs, vectors) if rows else vectors,
+               "params": params, "gbm_params": gbm_params, "regions": regions, "procedures": procedures,
+               "criteri": criteri, "ente_natura": ente_natura}
+    history["gbm"] = load_gbm(history)
+    _history = history
     return _history
+
+
+def gbm_cache_key(history: dict) -> str:
+    """Changes whenever the data, the embeddings, the params or the feature list change."""
+    emb = Path(TENDERS_EMB_PATH)
+    parts = [Path(TENDERS_DB_PATH).stat().st_mtime_ns, emb.stat().st_mtime_ns if emb.exists() else 0,
+             EMBED_MODEL, history["params"], history["gbm_params"], et.gbm_feature_names(), len(history["rows"])]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
+
+
+def fit_gbm(rows: list[dict], vectors: np.ndarray, params: dict, gbm_params: dict) -> dict:
+    """Fit the ribasso model on rows with the eval_tenders.py features."""
+    x, prep = et.gbm_train_matrix(rows, vectors, params)
+    model = et._gbm_model(**gbm_params).fit(x, np.array([r["ribasso"] for r in rows]))
+    return {"model": model, "prep": prep}
+
+
+def load_gbm(history: dict, path: Path | None = None) -> dict | None:
+    """Cached model if its key matches, else fit on all history rows and save; None if unavailable."""
+    path = Path(path or TENDERS_GBM_PATH)
+    try:
+        import joblib
+
+        key = gbm_cache_key(history)
+        if path.exists():
+            try:
+                bundle = joblib.load(path)
+                if bundle.get("key") == key:
+                    return bundle
+                logger.info("gbm cache %s is stale, refitting", path)
+            except Exception as exc:  # corrupt or incompatible pickle: refit
+                logger.warning("gbm cache %s unreadable, refitting: %s", path, exc)
+        start = time.monotonic()
+        bundle = fit_gbm(history["rows"], history["vectors"], history["params"], history["gbm_params"])
+        bundle["key"] = key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        joblib.dump(bundle, tmp)
+        os.replace(tmp, path)
+        logger.info("gbm fitted on %d rows in %.0fs, saved to %s",
+                    len(history["rows"]), time.monotonic() - start, path)
+        return bundle
+    except Exception as exc:  # sklearn missing, too few rows, disk errors: hybrid median still works
+        logger.warning("gbm unavailable, falling back to the hybrid median: %s", exc)
+        return None
 
 
 def warmup() -> int:
@@ -206,12 +280,25 @@ def _clean(value) -> str | None:
 
 
 def _fold(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
     return re.sub(r"[^A-Z0-9']+", " ", text.upper()).strip()
 
 
-def normalize_fields(raw: dict, text: str, regions: list[str], procedures: list[str]) -> dict:
+def normalize_criterio(value: str, criteri: list[str]) -> str | None:
+    """Map a free-text criterio to the most frequent matching DB value (criteri is by frequency)."""
+    folded = _fold(value).replace("'", "")
+    for said, stored in CRITERIO_CLASSES:
+        if any(k in folded for k in said):
+            return next((c for c in criteri if any(k in _fold(c).replace("'", "") for k in stored)), None)
+    return None
+
+
+def normalize_fields(raw: dict, text: str, regions: list[str], procedures: list[str],
+                     criteri: list[str] = (), ente_natura: dict | None = None) -> dict:
     """Validate LLM output against the bando text and DB values.
 
+    ente_natura is never read from the text: it is looked up in the DB by ente
+    name (folded name -> natura), so it is at best dedotto.
     Returns {field: {"value": ..., "source": confermato|dedotto|mancante}}.
     """
     folded_text = _fold(text)
@@ -233,6 +320,13 @@ def normalize_fields(raw: dict, text: str, regions: list[str], procedures: list[
         elif name == "ente" and value:
             value = ENTE_SUFFIX_RE.sub("", value).strip() or value
             found = _fold(value) in folded_text
+        elif name == "criterio" and value:
+            found = _fold(value) in folded_text
+            value = normalize_criterio(value, criteri)
+        elif name == "ente_natura":
+            ente = out["ente"]["value"]
+            value = (ente_natura or {}).get(_fold(ente)) if ente else None
+            found = False
         elif name == "tipo_procedura" and value:
             found = _fold(value) in folded_text
             matches = [p for p in procedures if _fold(value) in _fold(p) or _fold(p) in _fold(value)]
@@ -254,7 +348,8 @@ def _parse_json(text: str) -> dict:
 
 async def extract_fields(text: str, history: dict) -> dict:
     raw = _parse_json(await chat_complete_json(LLM_MODEL_FAST, EXTRACT_SYSTEM, text))
-    return normalize_fields(raw, text, history["regions"], history["procedures"])
+    return normalize_fields(raw, text, history["regions"], history["procedures"],
+                            history.get("criteri", ()), history.get("ente_natura"))
 
 
 # Suggestion ---------------------------------------------------------------------
@@ -282,15 +377,23 @@ def suggest(fields: dict, query_vec: np.ndarray, history: dict, exclude: set[str
     for name, weight in (("cpv", "w_cpv"), ("tipo_procedura", "w_proc"), ("importo_base", "w_imp")):
         if value[name] is None:
             params[weight] = 0.0
-    query = {"cpv": value["cpv"], "regione": value["regione"], "tipo_procedura": value["tipo_procedura"],
-             "importo_base": value["importo_base"] or 1.0}
-    pool_idx, pool_sims = et.semantic_pool(vecs, query_vec[None, :].astype(np.float32))
+    # Bando-time row in the DB schema; publication month is taken as today.
+    query = {"cig": None, "oggetto": value["oggetto"], "cpv": value["cpv"], "regione": value["regione"],
+             "tipo_procedura": value["tipo_procedura"], "criterio": value["criterio"],
+             "ente_natura": value["ente_natura"], "importo_base": value["importo_base"],
+             "importo_sicurezza": value["importo_sicurezza"], "data_pubblicazione": f"{datetime.now():%Y-%m-%d}"}
+    qvec = query_vec[None, :].astype(np.float32)
+    pool_idx, pool_sims = et.semantic_pool(vecs, qvec)
     feats = et.hybrid_features(train, [query], pool_idx, pool_sims)
     keep, values, weights = et.hybrid_select(feats, params)
-    ribasso = float(et.weighted_quantile(values, weights, 0.5)[0])
+    median = float(et.weighted_quantile(values, weights, 0.5)[0])
     neighbours = [train[i] for i in pool_idx[0][keep[0]]]
+    model = predict_model(history.get("gbm"), train, vecs, query, qvec)
+    ribasso = median if model is None else model
     return {
         "ribasso": ribasso,
+        "median": median,
+        "model": model is not None,
         "p25": float(et.weighted_quantile(values, weights, 0.25)[0]),
         "p75": float(et.weighted_quantile(values, weights, 0.75)[0]),
         "n": len(neighbours),
@@ -298,6 +401,28 @@ def suggest(fields: dict, query_vec: np.ndarray, history: dict, exclude: set[str
         "offer": offer_amount(value["importo_base"], value["importo_sicurezza"], ribasso),
         "top": neighbours[:TOP_SHOWN],
     }
+
+
+def predict_model(bundle: dict | None, train: list[dict], vecs: np.ndarray, query: dict,
+                  qvec: np.ndarray) -> float | None:
+    """gbm point estimate for one bando, clipped to [0, 100]; None when the model is unavailable."""
+    if not bundle:
+        return None
+    try:
+        x = et.gbm_rows_matrix(bundle["prep"], train, [query], vecs, qvec)
+        return float(np.clip(bundle["model"].predict(x)[0], 0.0, 100.0))
+    except Exception as exc:
+        logger.warning("gbm prediction failed, using the hybrid median: %s", exc)
+        return None
+
+
+def suggestion_lines(stats: dict) -> list[str]:
+    """Suggested value and neighbour median, labelled by source; shared by context and docx."""
+    if stats["model"]:
+        return [f"Ribasso suggerito (modello): {fmt_pct(stats['ribasso'])}",
+                f"Mediana gare simili: {fmt_pct(stats['median'])} (su {stats['n']} gare simili)"]
+    return [f"Ribasso suggerito (mediana gare simili, modello non disponibile): {fmt_pct(stats['median'])} "
+            f"(su {stats['n']} gare simili)"]
 
 
 def build_context(fields: dict, stats: dict | None, details: dict[str, dict]) -> str:
@@ -314,7 +439,7 @@ def build_context(fields: dict, stats: dict | None, details: dict[str, dict]) ->
         return "\n".join(lines)
     lines += [
         f"Statistiche su {stats['n']} gare simili:",
-        f"- Ribasso suggerito (mediana pesata): {fmt_pct(stats['ribasso'])}",
+        *(f"- {line}" for line in suggestion_lines(stats)),
         f"- Intervallo tipico (25°-75° percentile): {fmt_pct(stats['p25'])} - {fmt_pct(stats['p75'])}",
         f"- Riferimento per CPV e regione (mediana del gruppo): {fmt_pct(stats['group'])}",
         f"- Importo offerta suggerito: {fmt_eur(stats['offer']) if stats['offer'] is not None else '- (importo a base mancante)'}",
@@ -354,7 +479,9 @@ def template_explanation(stats: dict | None, fields: dict) -> str:
     if stats is None:
         return "Non sono disponibili gare storiche sufficienti per suggerire un ribasso."
     missing = [LABELS[n] for n in FIELDS if fields[n]["source"] == MISSING]
-    text = (f"Il ribasso suggerito è {fmt_pct(stats['ribasso'])}, mediana pesata di {stats['n']} gare simili "
+    source = "stimato dal modello statistico" if stats["model"] else "pari alla mediana delle gare simili"
+    text = (f"Il ribasso suggerito è {fmt_pct(stats['ribasso'])}, {source}; la mediana pesata di "
+            f"{stats['n']} gare simili è {fmt_pct(stats['median'])} "
             f"(intervallo tipico {fmt_pct(stats['p25'])} - {fmt_pct(stats['p75'])}; "
             f"riferimento per CPV e regione {fmt_pct(stats['group'])}).")
     if missing:
@@ -403,9 +530,10 @@ def write_docx(result: dict, explanation: str, out_dir: Path | None = None) -> P
     if stats is None:
         doc.add_paragraph("Nessuna gara storica disponibile.")
     else:
-        doc.add_paragraph(f"Ribasso suggerito: {fmt_pct(stats['ribasso'])} "
-                          f"(intervallo {fmt_pct(stats['p25'])} - {fmt_pct(stats['p75'])}, "
-                          f"basato su {stats['n']} gare simili; riferimento CPV e regione {fmt_pct(stats['group'])})")
+        for line in suggestion_lines(stats):
+            doc.add_paragraph(line)
+        doc.add_paragraph(f"Intervallo tipico gare simili: {fmt_pct(stats['p25'])} - {fmt_pct(stats['p75'])}; "
+                          f"riferimento CPV e regione {fmt_pct(stats['group'])}")
         doc.add_paragraph("Importo offerta: " + (fmt_eur(stats["offer"]) if stats["offer"] is not None
                                                  else "da calcolare (importo a base mancante)"))
         doc.add_heading("Gare simili", level=2)

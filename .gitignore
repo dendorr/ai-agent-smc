@@ -59,4 +59,7 @@ Thumbs.db
 *.swp
 *.swo
 *~
-claude/
+notes/
+
+# Local assistant instructions
+CLAUDE.md

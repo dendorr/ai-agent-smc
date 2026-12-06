@@ -288,6 +288,8 @@ TENDERS_EMB_PATH = _env_path("TENDERS_EMB_PATH", MEMORY_PATH / "tenders_emb.npz"
 # Tender agent (agent-gare): offer drafts and the company header printed on them.
 # Header defaults are neutral placeholders to be filled in by the user.
 TENDERS_EVAL_PATH = _env_path("TENDERS_EVAL_PATH", MEMORY_PATH / "eval_tenders.json")
+# Fitted ribasso model (gbm) cache; rebuilt when the DB, embeddings or params change.
+TENDERS_GBM_PATH = _env_path("TENDERS_GBM_PATH", MEMORY_PATH / "tenders_gbm.joblib")
 OFFERS_OUTPUT_DIR = _env_path("OFFERS_OUTPUT_DIR", BASE_DIR / "output" / "offerte")
 COMPANY_NAME = _env("COMPANY_NAME", "[Ragione sociale]")
 COMPANY_ADDRESS = _env("COMPANY_ADDRESS", "[Indirizzo]")
