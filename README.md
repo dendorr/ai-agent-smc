@@ -198,12 +198,13 @@ docker run -d -p 3000:8080 --add-host=host.docker.internal:host-gateway \
 
 At http://localhost:3000 add an OpenAI connection to `http://host.docker.internal:8000/v1` (plus
 `AGENT_API_KEY` if set), select `agent-gare` and paste a bando. Drafts go to `output/offerte/`
-(`OFFERS_OUTPUT_DIR`).
+(`OFFERS_OUTPUT_DIR`). Open WebUI background tasks (titles, tags, follow-ups) are passed through to
+the fast model, so no extra config is needed.
 
 Tests (no Ollama or data needed, also run in CI):
 
 ```bash
-python -m pytest -q tests     # 146 passed
+python -m pytest -q tests     # 148 passed
 ```
 
 ## Hardware and models

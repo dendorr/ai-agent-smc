@@ -25,6 +25,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Security
@@ -48,8 +49,14 @@ from config.config import (  # noqa: E402
     AGENT_HOST,
     AGENT_PORT,
     CORS_ORIGINS,
+    LLM_MODEL_FAST,
 )
-from llm_client import LLMError, LLMTimeoutError  # noqa: E402
+from llm_client import (  # noqa: E402
+    LLMError,
+    LLMTimeoutError,
+    chat_complete,
+    chat_complete_stream,
+)
 
 
 # Logging ---------------------------------------------------------------------
@@ -102,6 +109,22 @@ AGENT_MODULES = {
 }
 
 AGENTS: dict[str, Any] = {}
+
+# Open WebUI background tasks (title, tags, follow-ups, query generation,
+# autocomplete) share this prefix in their default prompt templates.
+TASK_MARKER = "### Task:"
+
+
+async def _no_context(_question: str) -> str:
+    return ""
+
+
+# Agent-shaped stand-in that sends task prompts straight to the fast model.
+TASK_PASSTHROUGH = SimpleNamespace(
+    search=_no_context,
+    answer=lambda question, _context: chat_complete(LLM_MODEL_FAST, "", question),
+    answer_stream=lambda question, _context: chat_complete_stream(LLM_MODEL_FAST, "", question),
+)
 
 
 def load_agents() -> None:
@@ -432,6 +455,11 @@ async def chat(req: ChatRequest, request: Request) -> dict[str, Any] | Streaming
         raise HTTPException(status_code=400, detail="No user message found.")
 
     full_question = build_full_question(question, history)
+
+    if question.lstrip().startswith(TASK_MARKER):
+        logger.info("[%s] [%s] [task passthrough]", request_id[:12], req.model)
+        agent = TASK_PASSTHROUGH
+        full_question = question
 
     if req.stream:
 
