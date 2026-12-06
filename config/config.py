@@ -132,11 +132,16 @@ LLM_BASE_URL = _env("LLM_BASE_URL", "http://localhost:11434/v1")
 LLM_API_KEY = _env("LLM_API_KEY", "ollama-no-key")
 
 # Main model: used for final user-facing answers.
-LLM_MODEL_MAIN = _env("LLM_MODEL_MAIN", "qwen2.5:7b")
+LLM_MODEL_MAIN = _env("LLM_MODEL_MAIN", "qwen3:4b")
 
 # Fast model: used for routing, SQL generation, document selection,
 # context evaluation, and semantic cards.
-LLM_MODEL_FAST = _env("LLM_MODEL_FAST", "qwen3:0.6b")
+LLM_MODEL_FAST = _env("LLM_MODEL_FAST", "qwen3:4b")
+
+# Hybrid reasoning models (qwen3, qwen3.5) think by default, which is slow and
+# can exhaust max_tokens before any content. When true, chat calls send
+# reasoning_effort="none" (honored by Ollama /v1; think=false there is ignored).
+LLM_DISABLE_THINKING = _env_bool("LLM_DISABLE_THINKING", True)
 
 # Embedding backend.
 #
@@ -262,6 +267,33 @@ EXTENSIONS = {
 MULTI_STEP_ENABLED = _env_bool("MULTI_STEP_ENABLED", True)
 MULTI_STEP_MAX_ROUNDS = _env_int("MULTI_STEP_MAX_ROUNDS", 1)
 MULTI_STEP_MIN_CONTEXT_LEN = _env_int("MULTI_STEP_MIN_CONTEXT_LEN", 100)
+
+
+# Public procurement open data (ANAC) for the tender agent.
+#
+# Raw zips are downloaded into TENDERS_DATA_DIR; the filtered, joined table
+# is written to TENDERS_DB_PATH. TENDERS_YEARS and TENDERS_CPV_PREFIXES are
+# comma-separated lists.
+TENDERS_DATA_DIR = _env_path("TENDERS_DATA_DIR", COMPANY_DATA_DIR / "tenders")
+TENDERS_DB_PATH = _env_path("TENDERS_DB_PATH", MEMORY_PATH / "tenders.sqlite")
+TENDERS_YEARS = [int(y) for y in _env("TENDERS_YEARS", "2023,2024,2025").split(",") if y.strip()]
+TENDERS_CPV_PREFIXES = [c.strip() for c in _env("TENDERS_CPV_PREFIXES", "45").split(",") if c.strip()]
+ANAC_DOWNLOAD_BASE_URL = _env(
+    "ANAC_DOWNLOAD_BASE_URL",
+    "https://dati.anticorruzione.it/opendata/download/dataset",
+)
+# Embeddings of tender subjects (oggetto), one row per CIG, built by
+# scripts/datasets/embed_tenders.py with EMBED_MODEL.
+TENDERS_EMB_PATH = _env_path("TENDERS_EMB_PATH", MEMORY_PATH / "tenders_emb.npz")
+# Tender agent (agent-gare): offer drafts and the company header printed on them.
+# Header defaults are neutral placeholders to be filled in by the user.
+TENDERS_EVAL_PATH = _env_path("TENDERS_EVAL_PATH", MEMORY_PATH / "eval_tenders.json")
+# Fitted ribasso model (gbm) cache; rebuilt when the DB, embeddings or params change.
+TENDERS_GBM_PATH = _env_path("TENDERS_GBM_PATH", MEMORY_PATH / "tenders_gbm.joblib")
+OFFERS_OUTPUT_DIR = _env_path("OFFERS_OUTPUT_DIR", BASE_DIR / "output" / "offerte")
+COMPANY_NAME = _env("COMPANY_NAME", "[Ragione sociale]")
+COMPANY_ADDRESS = _env("COMPANY_ADDRESS", "[Indirizzo]")
+COMPANY_VAT_NUMBER = _env("COMPANY_VAT_NUMBER", "[Partita IVA]")
 
 
 # Backward-compatible aliases.

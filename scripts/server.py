@@ -1,10 +1,11 @@
 """Multi-agent OpenAI-compatible API server.
 
-This server exposes three local agents through OpenAI-compatible endpoints:
+This server exposes four local agents through OpenAI-compatible endpoints:
 
 - agent-drawings: technical drawings and CAD-related files
 - agent-financial: spreadsheets, CSV files, and financial documents
 - agent-documents: general business documents
+- agent-gare: public tenders, ribasso suggestion and offer draft
 
 The server is designed to be used behind Open WebUI and a local LLM backend
 such as Ollama, vLLM, or SGLang.
@@ -48,6 +49,7 @@ from config.config import (  # noqa: E402
     AGENT_PORT,
     CORS_ORIGINS,
 )
+from llm_client import LLMError, LLMTimeoutError  # noqa: E402
 
 
 # Logging ---------------------------------------------------------------------
@@ -66,6 +68,10 @@ MAX_MSG_CHARS = 8_000
 MAX_HISTORY_MSGS = 20
 MAX_HISTORY_CHARS = 10_000
 
+GENERIC_ERROR_MESSAGE = (
+    "Errore interno dell'agente. Riprova o contatta l'amministratore."
+)
+
 
 # Agent metadata ---------------------------------------------------------------
 
@@ -82,12 +88,17 @@ AGENT_DESCRIPTIONS = {
         "Business documents: PDF, PPTX, Word, Markdown, reports, "
         "presentations, and manuals"
     ),
+    "agent-gare": (
+        "Gare d'appalto: dal testo di un bando suggerisce il ribasso sulla base "
+        "di gare simili ANAC e prepara una bozza di offerta .docx"
+    ),
 }
 
 AGENT_MODULES = {
     "agent-drawings": "drawings_agent",
     "agent-financial": "financial_agent",
     "agent-documents": "documents_agent",
+    "agent-gare": "tenders_agent",
 }
 
 AGENTS: dict[str, Any] = {}
@@ -165,7 +176,13 @@ def _is_loopback_host(host: str) -> bool:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Close the shared LLM client during shutdown."""
+    """Prewarm agent caches at startup; close the shared LLM client during shutdown."""
+    if "agent-gare" in AGENTS:
+        try:
+            rows = await asyncio.to_thread(AGENTS["agent-gare"].warmup)
+            logger.info("agent-gare warmed up with %s tender rows", f"{rows:,}")
+        except Exception as exc:
+            logger.error("agent-gare warmup failed, will load on first request: %s", exc)
     yield
 
     try:
@@ -445,6 +462,17 @@ async def chat(req: ChatRequest, request: Request) -> dict[str, Any] | Streaming
                     elapsed,
                 )
 
+            except LLMError as exc:
+                logger.error(
+                    "[%s] [%s] streaming LLM error: %s",
+                    request_id[:12],
+                    req.model,
+                    exc,
+                )
+                yield sse_chunk(f"\n\n{exc.user_message}", req.model, request_id)
+                yield sse_chunk("", req.model, request_id, finish=True)
+                yield "data: [DONE]\n\n"
+
             except Exception as exc:
                 logger.error(
                     "[%s] [%s] streaming error: %s",
@@ -455,7 +483,7 @@ async def chat(req: ChatRequest, request: Request) -> dict[str, Any] | Streaming
                 )
 
                 error_payload = json.dumps(
-                    {"error": {"message": str(exc), "type": "agent_error"}},
+                    {"error": {"message": GENERIC_ERROR_MESSAGE, "type": "agent_error"}},
                     ensure_ascii=False,
                 )
                 yield f"data: {error_payload}\n\n"
@@ -508,6 +536,13 @@ async def chat(req: ChatRequest, request: Request) -> dict[str, Any] | Streaming
             },
         }
 
+    except LLMError as exc:
+        logger.error("[%s] [%s] LLM error: %s", request_id[:12], req.model, exc)
+        return JSONResponse(
+            status_code=504 if isinstance(exc, LLMTimeoutError) else 502,
+            content={"error": {"message": exc.user_message, "type": "llm_error"}},
+        )
+
     except Exception as exc:
         logger.error(
             "[%s] [%s] error: %s",
@@ -518,7 +553,7 @@ async def chat(req: ChatRequest, request: Request) -> dict[str, Any] | Streaming
         )
         raise HTTPException(
             status_code=500,
-            detail=f"Agent {req.model!r} error: {exc}",
+            detail=GENERIC_ERROR_MESSAGE,
         ) from exc
 
 
@@ -534,7 +569,7 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
 
     return JSONResponse(
         status_code=500,
-        content={"error": {"message": str(exc), "type": "internal_error"}},
+        content={"error": {"message": GENERIC_ERROR_MESSAGE, "type": "internal_error"}},
     )
 
 

@@ -20,12 +20,54 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config.config import (  # noqa: E402
     LLM_API_KEY,
     LLM_BASE_URL,
+    LLM_DISABLE_THINKING,
     LLM_ROUTING_TIMEOUT_SECONDS,
     LLM_TIMEOUT_SECONDS,
     OCR_TIMEOUT_SECONDS,
 )
 
 logger = logging.getLogger("llm_client")
+
+# Extra kwargs for text chat calls; see LLM_DISABLE_THINKING in config.
+_THINKING_KWARGS = {"reasoning_effort": "none"} if LLM_DISABLE_THINKING else {}
+
+class LLMError(Exception):
+    """Base error for LLM calls. user_message is safe to show to end users."""
+
+    user_message = "Errore del modello."
+
+
+class LLMTimeoutError(LLMError):
+    user_message = "Timeout — prova una domanda più specifica."
+
+
+class LLMConnectionError(LLMError):
+    user_message = "Errore di connessione al modello LLM."
+
+
+class LLMResponseError(LLMError):
+    """API error, or an empty / malformed response."""
+
+    user_message = "Errore del modello: risposta non valida."
+
+
+def _to_llm_error(exc: Exception, label: str, model: str) -> LLMError:
+    """Log an exception from the OpenAI client and map it to an LLMError."""
+    if isinstance(exc, LLMError):
+        return exc
+    # APITimeoutError subclasses APIConnectionError: check it first.
+    if isinstance(exc, APITimeoutError):
+        logger.warning("%s timeout (%s)", label, model)
+        return LLMTimeoutError(str(exc))
+    if isinstance(exc, APIConnectionError):
+        logger.error("%s connection failed (%s): %s", label, model, exc)
+        return LLMConnectionError(str(exc))
+    if isinstance(exc, APIError):
+        logger.error("%s API error (%s): %s", label, model, exc)
+        return LLMResponseError(str(exc))
+    logger.error("Unexpected %s error (%s): %s", label, model, exc, exc_info=True)
+    return LLMResponseError(str(exc))
+
 
 _client: Optional[AsyncOpenAI] = None
 _sync_client: Optional[OpenAI] = None
@@ -77,8 +119,7 @@ async def chat_complete(
 ) -> str:
     """Generate a full non-streaming chat completion.
 
-    Errors are caught and returned as readable strings so callers can decide
-    whether to show them to the user.
+    Raises LLMError on timeout, connection failure, API error or empty response.
     """
     client = get_client()
 
@@ -92,20 +133,14 @@ async def chat_complete(
             temperature=temperature,
             max_tokens=max_tokens,
             timeout=timeout if timeout is not None else LLM_TIMEOUT_SECONDS,
+            **_THINKING_KWARGS,
         )
-        return response.choices[0].message.content or ""
-    except APITimeoutError:
-        logger.warning("LLM timeout (%s)", model)
-        return "Timeout — prova una domanda più specifica."
-    except APIConnectionError as exc:
-        logger.error("LLM connection failed (%s): %s", model, exc)
-        return f"Errore di connessione al modello LLM: {exc}"
-    except APIError as exc:
-        logger.error("LLM API error (%s): %s", model, exc)
-        return f"Errore del modello: {exc}"
+        content = response.choices[0].message.content
+        if not content:
+            raise LLMResponseError(f"empty response from {model}")
+        return content
     except Exception as exc:
-        logger.error("Unexpected LLM error (%s): %s", model, exc, exc_info=True)
-        return f"Errore: {exc}"
+        raise _to_llm_error(exc, "LLM", model) from exc
 
 
 async def chat_complete_stream(
@@ -117,8 +152,8 @@ async def chat_complete_stream(
 ) -> AsyncIterator[str]:
     """Generate a streaming chat completion.
 
-    This is used by the /v1/chat/completions endpoint when stream=True. On
-    error, it yields one readable message and then stops.
+    This is used by the /v1/chat/completions endpoint when stream=True. Raises
+    LLMError during iteration on failure.
     """
     client = get_client()
 
@@ -133,6 +168,7 @@ async def chat_complete_stream(
             max_tokens=max_tokens,
             stream=True,
             timeout=LLM_TIMEOUT_SECONDS,
+            **_THINKING_KWARGS,
         )
 
         async for chunk in stream:
@@ -143,23 +179,8 @@ async def chat_complete_stream(
                     yield content
             except (IndexError, AttributeError):
                 continue
-    except APITimeoutError:
-        logger.warning("Streaming LLM timeout (%s)", model)
-        yield "\n\n[Timeout del modello — prova una domanda più specifica.]"
-    except APIConnectionError as exc:
-        logger.error("Streaming LLM connection failed (%s): %s", model, exc)
-        yield f"\n\n[Errore di connessione al modello: {exc}]"
-    except APIError as exc:
-        logger.error("Streaming LLM API error (%s): %s", model, exc)
-        yield f"\n\n[Errore del modello: {exc}]"
     except Exception as exc:
-        logger.error(
-            "Unexpected streaming LLM error (%s): %s",
-            model,
-            exc,
-            exc_info=True,
-        )
-        yield f"\n\n[Errore: {exc}]"
+        raise _to_llm_error(exc, "Streaming LLM", model) from exc
 
 
 async def chat_complete_json(
@@ -211,8 +232,8 @@ async def vision_extract(
 ) -> str:
     """Extract text from an image using a vision model.
 
-    Returns an empty string on error so callers can fall back to another OCR
-    path without handling exceptions.
+    Returns an empty string when there is no image or no text. Raises LLMError
+    on failure so callers can fall back to another OCR path.
     """
     if not image_bytes:
         return ""
@@ -227,18 +248,8 @@ async def vision_extract(
             timeout=timeout if timeout is not None else OCR_TIMEOUT_SECONDS,
         )
         return (response.choices[0].message.content or "").strip()
-    except APITimeoutError:
-        logger.warning("Async vision OCR timeout (%s)", model)
-        return ""
-    except APIConnectionError as exc:
-        logger.error("Async vision connection failed (%s): %s", model, exc)
-        return ""
-    except APIError as exc:
-        logger.error("Async vision API error (%s): %s", model, exc)
-        return ""
     except Exception as exc:
-        logger.error("Unexpected async vision error (%s): %s", model, exc, exc_info=True)
-        return ""
+        raise _to_llm_error(exc, "Async vision", model) from exc
 
 
 def vision_extract_sync(
@@ -249,7 +260,7 @@ def vision_extract_sync(
     temperature: float = 0.0,
     timeout: Optional[float] = None,
 ) -> str:
-    """Sync version of vision_extract for indexing pipelines."""
+    """Sync version of vision_extract for indexing pipelines. Raises LLMError."""
     if not image_bytes:
         return ""
 
@@ -263,18 +274,8 @@ def vision_extract_sync(
             timeout=timeout if timeout is not None else OCR_TIMEOUT_SECONDS,
         )
         return (response.choices[0].message.content or "").strip()
-    except APITimeoutError:
-        logger.warning("Sync vision OCR timeout (%s)", model)
-        return ""
-    except APIConnectionError as exc:
-        logger.error("Sync vision connection failed (%s): %s", model, exc)
-        return ""
-    except APIError as exc:
-        logger.error("Sync vision API error (%s): %s", model, exc)
-        return ""
     except Exception as exc:
-        logger.error("Unexpected sync vision error (%s): %s", model, exc, exc_info=True)
-        return ""
+        raise _to_llm_error(exc, "Sync vision", model) from exc
 
 
 async def close_client() -> None:

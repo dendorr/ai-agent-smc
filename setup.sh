@@ -82,12 +82,12 @@ Next steps:
 
 1. Pull development models:
 
-   ollama pull qwen2.5:7b
-   ollama pull qwen3:0.6b
+   ollama pull qwen3:4b
+   ollama pull bge-m3
 
 2. Start Open WebUI:
 
-   docker run -d -p 3000:3000 \\
+   docker run -d -p 3000:8080 \\
      --add-host=host.docker.internal:host-gateway \\
      -v open-webui:/app/backend/data \\
      --name open-webui \\
