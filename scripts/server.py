@@ -48,6 +48,7 @@ from config.config import (  # noqa: E402
     AGENT_PORT,
     CORS_ORIGINS,
 )
+from llm_client import LLMError, LLMTimeoutError  # noqa: E402
 
 
 # Logging ---------------------------------------------------------------------
@@ -65,6 +66,10 @@ logger = logging.getLogger("server")
 MAX_MSG_CHARS = 8_000
 MAX_HISTORY_MSGS = 20
 MAX_HISTORY_CHARS = 10_000
+
+GENERIC_ERROR_MESSAGE = (
+    "Errore interno dell'agente. Riprova o contatta l'amministratore."
+)
 
 
 # Agent metadata ---------------------------------------------------------------
@@ -445,6 +450,17 @@ async def chat(req: ChatRequest, request: Request) -> dict[str, Any] | Streaming
                     elapsed,
                 )
 
+            except LLMError as exc:
+                logger.error(
+                    "[%s] [%s] streaming LLM error: %s",
+                    request_id[:12],
+                    req.model,
+                    exc,
+                )
+                yield sse_chunk(f"\n\n{exc.user_message}", req.model, request_id)
+                yield sse_chunk("", req.model, request_id, finish=True)
+                yield "data: [DONE]\n\n"
+
             except Exception as exc:
                 logger.error(
                     "[%s] [%s] streaming error: %s",
@@ -455,7 +471,7 @@ async def chat(req: ChatRequest, request: Request) -> dict[str, Any] | Streaming
                 )
 
                 error_payload = json.dumps(
-                    {"error": {"message": str(exc), "type": "agent_error"}},
+                    {"error": {"message": GENERIC_ERROR_MESSAGE, "type": "agent_error"}},
                     ensure_ascii=False,
                 )
                 yield f"data: {error_payload}\n\n"
@@ -508,6 +524,13 @@ async def chat(req: ChatRequest, request: Request) -> dict[str, Any] | Streaming
             },
         }
 
+    except LLMError as exc:
+        logger.error("[%s] [%s] LLM error: %s", request_id[:12], req.model, exc)
+        return JSONResponse(
+            status_code=504 if isinstance(exc, LLMTimeoutError) else 502,
+            content={"error": {"message": exc.user_message, "type": "llm_error"}},
+        )
+
     except Exception as exc:
         logger.error(
             "[%s] [%s] error: %s",
@@ -518,7 +541,7 @@ async def chat(req: ChatRequest, request: Request) -> dict[str, Any] | Streaming
         )
         raise HTTPException(
             status_code=500,
-            detail=f"Agent {req.model!r} error: {exc}",
+            detail=GENERIC_ERROR_MESSAGE,
         ) from exc
 
 
@@ -534,7 +557,7 @@ async def global_exception_handler(request: Request, exc: Exception) -> JSONResp
 
     return JSONResponse(
         status_code=500,
-        content={"error": {"message": str(exc), "type": "internal_error"}},
+        content={"error": {"message": GENERIC_ERROR_MESSAGE, "type": "internal_error"}},
     )
 
 

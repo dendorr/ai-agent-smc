@@ -264,6 +264,21 @@ MULTI_STEP_MAX_ROUNDS = _env_int("MULTI_STEP_MAX_ROUNDS", 1)
 MULTI_STEP_MIN_CONTEXT_LEN = _env_int("MULTI_STEP_MIN_CONTEXT_LEN", 100)
 
 
+# Public procurement open data (ANAC) for the tender agent.
+#
+# Raw zips are downloaded into TENDERS_DATA_DIR; the filtered, joined table
+# is written to TENDERS_DB_PATH. TENDERS_YEARS and TENDERS_CPV_PREFIXES are
+# comma-separated lists.
+TENDERS_DATA_DIR = _env_path("TENDERS_DATA_DIR", COMPANY_DATA_DIR / "tenders")
+TENDERS_DB_PATH = _env_path("TENDERS_DB_PATH", MEMORY_PATH / "tenders.sqlite")
+TENDERS_YEARS = [int(y) for y in _env("TENDERS_YEARS", "2023,2024,2025").split(",") if y.strip()]
+TENDERS_CPV_PREFIXES = [c.strip() for c in _env("TENDERS_CPV_PREFIXES", "45").split(",") if c.strip()]
+ANAC_DOWNLOAD_BASE_URL = _env(
+    "ANAC_DOWNLOAD_BASE_URL",
+    "https://dati.anticorruzione.it/opendata/download/dataset",
+)
+
+
 # Backward-compatible aliases.
 #
 # Keep these until all modules stop importing legacy names.

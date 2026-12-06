@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config.config import LLM_MODEL_FAST, MEMORY_PATH
 
-from llm_client import chat_complete
+from llm_client import LLMError, chat_complete
 
 MEMORY_FILE = Path(MEMORY_PATH) / "semantic_cards.json"
 
@@ -239,6 +239,9 @@ async def search_with_cards(collection, query: str, agent_type: str,
                 raw_text = " ".join(raw_chunks["documents"][:3])
                 card = await get_or_create_card(fpath, raw_text, agent_type, collection)
                 return (card, {"filename": fname})
+        except LLMError as exc:
+            print(f"  [warn] semantic card for {fname} skipped: {exc}", flush=True)
+            return None
         except Exception:
             return None
         return None
