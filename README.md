@@ -7,6 +7,9 @@ past awards from ANAC open data and suggests an award discount (ribasso) with a 
 resulting offer amount. Every number is computed in Python; the LLM only extracts fields and
 explains. The answer is served through an OpenAI-compatible API and read in Open WebUI.
 
+**Technical report:** [paper/paper.pdf](paper/paper.pdf). Data, method, leakage controls,
+evaluation protocol and results in detail.
+
 ## Results
 
 Temporal hold-out on public works tenders (CPV division 45). Train: awards from 2023-2024
@@ -77,7 +80,7 @@ gara € 850.000,00, di cui oneri della sicurezza non soggetti a ribasso € 25.
 Criterio di aggiudicazione: minor prezzo.
 ```
 
-Answer, verbatim from a run on 2026-12-07 (qwen3:4b, gbm fitted on 2023-2025; ~25 s end to end on
+The agent answers in Italian, the language of its users and of the source data. Answer, verbatim from a run on 2026-12-07 (qwen3:4b, gbm fitted on 2023-2025; ~25 s end to end on
 an RTX 4050):
 
 ```text
@@ -247,16 +250,3 @@ not required for `agent-gare`.
 
 No open-source license has been selected yet. The code is source-available for portfolio and
 demonstration purposes; all rights reserved. Third-party data keeps its own license.
-
-## Sintesi in italiano
-
-Assistente per gare d'appalto di lavori pubblici, completamente locale. Dato il testo di un bando,
-estrae i dati principali segnando ciascuno come confermato, dedotto o mancante, cerca gare simili
-già aggiudicate negli open data ANAC e suggerisce un ribasso con intervallo tipico e importo
-dell'offerta. Tutti i calcoli sono in Python: il modello linguistico estrae e spiega soltanto, e una
-spiegazione con numeri assenti dai dati viene scartata. La risposta, da verificare e non
-vincolante, arriva direttamente in Open WebUI. Sul 2025 (10.556 gare, mai usate per la scelta dei parametri) il
-modello gbm sbaglia in media di 6,64 punti di ribasso, contro 7,45 del metodo a vicini ibrido e
-7,85 del riferimento per CPV e regione; senza il criterio di aggiudicazione l'errore è 7,01. I
-singoli casi possono comunque discostarsi di oltre 10 punti. Nessun dato personale (aggiudicatari,
-partecipanti) viene scaricato e nessun dato grezzo è incluso nel repository.
