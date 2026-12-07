@@ -5,7 +5,7 @@
 A fully local assistant that reads an Italian public works tender notice (bando), retrieves similar
 past awards from ANAC open data and suggests an award discount (ribasso) with a range and the
 resulting offer amount. Every number is computed in Python; the LLM only extracts fields and
-explains, and the output is a .docx draft offer for human review.
+explains. The answer is served through an OpenAI-compatible API and read in Open WebUI.
 
 ## Results
 
@@ -77,15 +77,16 @@ gara € 850.000,00, di cui oneri della sicurezza non soggetti a ribasso € 25.
 Criterio di aggiudicazione: minor prezzo.
 ```
 
-Answer, in the format produced by `tenders_agent.answer` (numbers illustrative, list trimmed):
+Answer, verbatim from a run on 2026-12-07 (qwen3:4b, gbm fitted on 2023-2025; ~25 s end to end on
+an RTX 4050):
 
 ```text
-Il ribasso suggerito dal modello statistico è 14,20%, vicino alla mediana di 12,85% delle 50 gare
-simili. L'intervallo tipico va da 8,40% a 19,10%, quindi la dispersione è ampia. Il riferimento per
-CPV e regione è 13,70%. La natura giuridica dell'ente non è disponibile.
+Il ribasso suggerito dal modello statistico è del 22,01%. La mediana delle 50 gare simili è del
+11,89%, su cui si basa il calcolo. L'intervallo tipico (25°-75° percentile) è tra il 3,90% e il
+19,56%. Il riferimento per CPV e regione (mediana del gruppo) è del 14,91%.
 
 Dati del bando:
-- Oggetto: manutenzione straordinaria della scuola primaria [confermato]
+- Oggetto: manutenzione straordinaria della scuola primaria: rifacimento copertura ed efficientamento energetico [confermato]
 - CPV: 45261210-9 [confermato]
 - Importo a base d'asta: € 850.000,00 [confermato]
 - Oneri della sicurezza: € 25.000,00 [confermato]
@@ -96,23 +97,28 @@ Dati del bando:
 - Natura giuridica dell'ente: - [mancante]
 Campi non confermati: Natura giuridica dell'ente (mancante)
 Statistiche su 50 gare simili:
-- Ribasso suggerito (modello): 14,20%
-- Mediana gare simili: 12,85% (su 50 gare simili)
-- Intervallo tipico (25°-75° percentile): 8,40% - 19,10%
-- Riferimento per CPV e regione (mediana del gruppo): 13,70%
-- Importo offerta suggerito: € 732.850,00
+- Ribasso suggerito (modello): 22,01%
+- Mediana gare simili: 11,89% (su 50 gare simili)
+- Intervallo tipico (25°-75° percentile): 3,90% - 19,56%
+- Riferimento per CPV e regione (mediana del gruppo): 14,91%
+- Importo offerta suggerito: € 668.401,43
 Le 5 gare simili più rilevanti:
-1. RIFACIMENTO COPERTURA SCUOLA ... | COMUNE DI ... | 2024 | € 790.000,00 | ribasso 13,12%
-2. ...
-
-Bozza di offerta salvata in: output/offerte/offerta_20261206_101500_a1b2c3.docx
+1. 'PNRR NEXTGENERATIONEU - MISSIONE 2: RIVOLUZIONE VERDE E TRANSIZIONE ECOLOGICA - COMPONENTE 4: TUTELA DEL TERRITORIO E D | COMUNE DI PISTOIA | 2023 | € 337.430,00 | ribasso 19,56%
+2. MANUTENZIONE STRAORDINARIA CON EFFICIENTAMENTO ENERGETICO DELLA PALESTRA DELLA SCUOLA PRIMARIA GALILEO GALILEI DI SIECI | UNIONE DI COMUNI VALDARNO E VALDISIEVE | 2023 | € 765.000,00 | ribasso 20,21%
+3. LAVORI DI EFFICIENTAMENTO ENERGETICO DELLA SCUOLA ELEMENTARE DI POPPI MEDIANTE IL RIFACIMENTO DEL MANTO DI COPERTURA | COMUNE DI POPPI | 2023 | € 278.636,36 | ribasso 0,45%
+4. LAVORI DI EFFICIENTAMENTO ENERGETICO COPERTURA PALESTRA COMUNALE – CUP H92J20000000001 | COMUNE DI CETONA | 2025 | € 263.205,36 | ribasso 23,22%
+5. ADEGUAMENTO SISMICO ED EFFICIENTAMENTO ENERGETICO SCUOLA SECONDARIA LEONARDO DA VINCI | COMUNE DI FIGLINE E INCISA VALDARNO | 2023 | € 3.051.453,69 | ribasso 18,33%
 ```
 
 Fields are `confermato` when found in the notice text, `dedotto` when returned by the model but not
 found verbatim (the authority's legal nature is always looked up in the data, never confirmed), and
 `mancante` when absent. Offer amount: `(base - safety) x (1 - ribasso/100) + safety`, i.e.
-825,000 x 0.858 + 25,000 = 732,850.00 here. The .docx repeats the field table with the same marks,
-the suggestion, the similar tenders and the explanation, under a "non vincolante" banner.
+825,000 x (1 - 0.22012) + 25,000 = 668,401.43 here (the model value is used unrounded; the
+answer shows it to two decimals).
+
+The example also shows a real limit: the gbm estimate (22.01%) sits above the p75 of the semantic
+neighbours (19.56%). The model weights region and award criterion heavily, and Tuscan lowest-price
+awards run high, so the point estimate and the neighbour range must be read together.
 
 ## How it works
 
@@ -130,9 +136,8 @@ flowchart TD
     I --> J{Numeric guard:<br/>number not in context?}
     J -- yes --> K[Templated explanation]
     J -- no --> L[LLM explanation kept]
-    K --> M[python-docx draft]
-    L --> M
-    M --> N[FastAPI, OpenAI-compatible API, model agent-gare]
+    K --> N[FastAPI, OpenAI-compatible API, model agent-gare]
+    L --> N
     N --> O[Open WebUI]
 ```
 
@@ -149,7 +154,7 @@ is the suggestion.
 | `scripts/datasets/fetch_anac.py` | Download ANAC zips (resumable, sha256 manifest), filter, join, write `memory/tenders.sqlite` |
 | `scripts/datasets/embed_tenders.py` | Embed tender subjects with bge-m3 into `memory/tenders_emb.npz` (resumable) |
 | `scripts/eval_tenders.py` | Temporal hold-out evaluation, tuning, bootstrap CIs; writes `memory/eval_tenders.json` |
-| `scripts/tenders_agent.py` | `agent-gare`: extraction, retrieval, gbm, statistics, explanation, .docx |
+| `scripts/tenders_agent.py` | `agent-gare`: extraction, retrieval, gbm, statistics, guarded explanation |
 | `scripts/server.py` | FastAPI, OpenAI-compatible `/v1/models` and `/v1/chat/completions`, SSE streaming |
 | `scripts/llm_client.py` | Single async client for every LLM call, typed errors |
 | `config/config.py` | All configuration from environment variables / `.env` |
@@ -160,7 +165,7 @@ is the suggestion.
   OpenAI-compatible server (SGLang, vLLM) behind the same `LLM_BASE_URL` in production.
 - **The LLM never computes.** Ribasso, percentiles, baselines and the offer amount are Python. An
   explanation containing any number not present in the context is replaced by a template.
-- **Provenance on every field**, in the chat answer and in the .docx. A missing field also disables
+- **Provenance on every field** in the answer. A missing field also disables
   its weight in retrieval, so it cannot reward neighbours that miss it too.
 - **Typed LLM errors.** `llm_client.py` raises `LLMTimeoutError`, `LLMConnectionError`,
   `LLMResponseError` (all `LLMError`, each with a safe Italian user message); the agent falls back
@@ -180,7 +185,7 @@ system packages and virtualenv in one step).
 python3.12 -m venv ~/ai-env && source ~/ai-env/bin/activate
 pip install -r requirements.txt
 ollama pull qwen3:4b && ollama pull bge-m3
-cp .env.example .env                      # COMPANY_NAME / ADDRESS / VAT_NUMBER fill the .docx header
+cp .env.example .env
 
 python scripts/datasets/fetch_anac.py     # ~740 MB download, ~6 min -> memory/tenders.sqlite
 python scripts/datasets/embed_tenders.py  # ~15 min on an RTX 4050 -> memory/tenders_emb.npz
@@ -197,8 +202,7 @@ docker run -d -p 3000:8080 --add-host=host.docker.internal:host-gateway \
 ```
 
 At http://localhost:3000 add an OpenAI connection to `http://host.docker.internal:8000/v1` (plus
-`AGENT_API_KEY` if set), select `agent-gare` and paste a bando. Drafts go to `output/offerte/`
-(`OFFERS_OUTPUT_DIR`). Open WebUI background tasks (titles, tags, follow-ups) are passed through to
+`AGENT_API_KEY` if set), select `agent-gare` and paste a bando. Open WebUI background tasks (titles, tags, follow-ups) are passed through to
 the fast model, so no extra config is needed.
 
 Tests (no Ollama or data needed, also run in CI):
@@ -250,8 +254,8 @@ Assistente per gare d'appalto di lavori pubblici, completamente locale. Dato il 
 estrae i dati principali segnando ciascuno come confermato, dedotto o mancante, cerca gare simili
 già aggiudicate negli open data ANAC e suggerisce un ribasso con intervallo tipico e importo
 dell'offerta. Tutti i calcoli sono in Python: il modello linguistico estrae e spiega soltanto, e una
-spiegazione con numeri assenti dai dati viene scartata. Il risultato è una bozza di offerta in .docx
-da verificare, non vincolante. Sul 2025 (10.556 gare, mai usate per la scelta dei parametri) il
+spiegazione con numeri assenti dai dati viene scartata. La risposta, da verificare e non
+vincolante, arriva direttamente in Open WebUI. Sul 2025 (10.556 gare, mai usate per la scelta dei parametri) il
 modello gbm sbaglia in media di 6,64 punti di ribasso, contro 7,45 del metodo a vicini ibrido e
 7,85 del riferimento per CPV e regione; senza il criterio di aggiudicazione l'errore è 7,01. I
 singoli casi possono comunque discostarsi di oltre 10 punti. Nessun dato personale (aggiudicatari,

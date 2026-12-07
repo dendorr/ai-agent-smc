@@ -97,7 +97,7 @@ AGENT_DESCRIPTIONS = {
     ),
     "agent-gare": (
         "Gare d'appalto: dal testo di un bando suggerisce il ribasso sulla base "
-        "di gare simili ANAC e prepara una bozza di offerta .docx"
+        "di gare simili ANAC, con intervallo tipico e importo dell'offerta"
     ),
 }
 

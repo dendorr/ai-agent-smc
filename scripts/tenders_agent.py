@@ -13,7 +13,6 @@ Pipeline:
   3. The main model explains the suggestion from the context only; any number
      in its text that is not in the context discards the explanation in favour
      of a templated sentence.
-  4. A .docx offer draft is written to OFFERS_OUTPUT_DIR.
 """
 
 from __future__ import annotations
@@ -29,7 +28,6 @@ import sqlite3
 import sys
 import time
 import unicodedata
-import uuid
 from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
@@ -40,13 +38,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config.config import (  # noqa: E402
-    COMPANY_ADDRESS,
-    COMPANY_NAME,
-    COMPANY_VAT_NUMBER,
     EMBED_MODEL,
     LLM_MODEL_FAST,
     LLM_MODEL_MAIN,
-    OFFERS_OUTPUT_DIR,
     TENDERS_DB_PATH,
     TENDERS_EMB_PATH,
     TENDERS_EVAL_PATH,
@@ -417,7 +411,7 @@ def predict_model(bundle: dict | None, train: list[dict], vecs: np.ndarray, quer
 
 
 def suggestion_lines(stats: dict) -> list[str]:
-    """Suggested value and neighbour median, labelled by source; shared by context and docx."""
+    """Suggested value and neighbour median, labelled by source."""
     if stats["model"]:
         return [f"Ribasso suggerito (modello): {fmt_pct(stats['ribasso'])}",
                 f"Mediana gare simili: {fmt_pct(stats['median'])} (su {stats['n']} gare simili)"]
@@ -452,7 +446,7 @@ def build_context(fields: dict, stats: dict | None, details: dict[str, dict]) ->
     return "\n".join(lines)
 
 
-# Results of search() keyed by context, so answer() can build the docx from structured data.
+# Results of search() keyed by context, so answer() can fall back to the template.
 _RESULTS: OrderedDict[str, dict] = OrderedDict()
 _RESULTS_MAX = 32
 
@@ -502,73 +496,12 @@ async def explain(context: str, result: dict) -> str:
     return text
 
 
-def write_docx(result: dict, explanation: str, out_dir: Path | None = None) -> Path:
-    from docx import Document
-
-    fields, stats, details = result["fields"], result["stats"], result["details"]
-    doc = Document()
-    doc.add_paragraph().add_run(COMPANY_NAME).bold = True
-    doc.add_paragraph(f"{COMPANY_ADDRESS}\nP. IVA {COMPANY_VAT_NUMBER}")
-    doc.add_heading("Bozza di offerta economica", level=1)
-    doc.add_paragraph().add_run("Bozza da verificare: valori generati automaticamente da dati storici, "
-                                "non costituiscono offerta vincolante.").bold = True
-    doc.add_paragraph(f"Data: {datetime.now():%d/%m/%Y}")
-
-    doc.add_heading("Dati del bando", level=2)
-    table = doc.add_table(rows=1, cols=3)
-    table.style = "Table Grid"
-    for cell, title in zip(table.rows[0].cells, ("Campo", "Valore", "Fonte")):
-        cell.text = title
-    for name in FIELDS:
-        v = fields[name]["value"]
-        cells = table.add_row().cells
-        cells[0].text = LABELS[name]
-        cells[1].text = "-" if v is None else fmt_eur(v) if name.startswith("importo") else str(v)
-        cells[2].text = fields[name]["source"]
-
-    doc.add_heading("Ribasso suggerito", level=2)
-    if stats is None:
-        doc.add_paragraph("Nessuna gara storica disponibile.")
-    else:
-        for line in suggestion_lines(stats):
-            doc.add_paragraph(line)
-        doc.add_paragraph(f"Intervallo tipico gare simili: {fmt_pct(stats['p25'])} - {fmt_pct(stats['p75'])}; "
-                          f"riferimento CPV e regione {fmt_pct(stats['group'])}")
-        doc.add_paragraph("Importo offerta: " + (fmt_eur(stats["offer"]) if stats["offer"] is not None
-                                                 else "da calcolare (importo a base mancante)"))
-        doc.add_heading("Gare simili", level=2)
-        sim = doc.add_table(rows=1, cols=5)
-        sim.style = "Table Grid"
-        for cell, title in zip(sim.rows[0].cells, ("Oggetto", "Ente", "Anno", "Importo base", "Ribasso")):
-            cell.text = title
-        for r in stats["top"]:
-            d = details.get(r["cig"], r)
-            cells = sim.add_row().cells
-            cells[0].text = (d.get("oggetto") or "-")[:200]
-            cells[1].text = d.get("ente_nome") or "-"
-            cells[2].text = str(d.get("anno"))
-            cells[3].text = fmt_eur(d["importo_base"])
-            cells[4].text = fmt_pct(d["ribasso"])
-
-    doc.add_heading("Motivazione", level=2)
-    doc.add_paragraph(explanation)
-    doc.add_paragraph("\n\nLuogo e data ____________________\n\n"
-                      "Firma del legale rappresentante ____________________")
-
-    out_dir = Path(out_dir or OFFERS_OUTPUT_DIR)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"offerta_{datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:6]}.docx"
-    doc.save(path)
-    return path
-
-
 async def answer(question: str, context: str) -> str:
     result = _RESULTS.get(context)
     if result is None:
         return context
     explanation = await explain(context, result)
-    path = await asyncio.to_thread(write_docx, result, explanation)
-    return f"{explanation}\n\n{context}\n\nBozza di offerta salvata in: {path}"
+    return f"{explanation}\n\n{context}"
 
 
 async def answer_stream(question: str, context: str):

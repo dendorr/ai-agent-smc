@@ -109,9 +109,8 @@ def test_explain_falls_back_on_new_numbers(monkeypatch):
     assert "37,5" not in text and "12,00%" in text
 
 
-def test_search_answer_docx(history, monkeypatch, tmp_path):
+def test_search_answer(history, monkeypatch):
     import json
-    from docx import Document
 
     async def fake_json(*_a, **_k):
         return "Ecco: " + json.dumps(raw_fields())
@@ -120,7 +119,6 @@ def test_search_answer_docx(history, monkeypatch, tmp_path):
         return "Spiegazione basata su " + user.split("Statistiche su ")[1].split(" ")[0] + " gare simili."
     monkeypatch.setattr(ta, "chat_complete_json", fake_json)
     monkeypatch.setattr(ta, "chat_complete", fake_chat)
-    monkeypatch.setattr(ta, "OFFERS_OUTPUT_DIR", tmp_path / "out")
     with mock.patch("datasets.embed_tenders.embed_texts", lambda texts: history["vectors"][:1]):
         context = asyncio.run(ta.search(BANDO, exclude_cigs={"C0000"}))
         reply = asyncio.run(ta.answer(BANDO, context))
@@ -130,12 +128,7 @@ def test_search_answer_docx(history, monkeypatch, tmp_path):
     stats = ta._RESULTS[context]["stats"]
     assert stats["offer"] == ta.offer_amount(500_000, 20_000, stats["ribasso"])
     assert reply.startswith("Spiegazione basata su 10")
-    path = reply.rsplit("salvata in: ", 1)[1].strip()
-    doc = Document(path)
-    assert len(doc.tables[0].rows) == 1 + len(ta.FIELDS)
-    assert len(doc.tables[1].rows) == 1 + ta.TOP_SHOWN
-    assert doc.tables[0].rows[3].cells[2].text == ta.CONFIRMED
-    assert any("Bozza da verificare" in p.text for p in doc.paragraphs)
+    assert reply.endswith(context)
 
 
 def test_collection_count(history):
@@ -243,29 +236,20 @@ def test_gbm_fallback_to_median(history, tmp_path, monkeypatch):
     assert "modello non disponibile" in ta.build_context(fields, stats, {})
 
 
-def test_context_and_docx_show_model_and_median(history, tmp_path, monkeypatch):
+def test_context_shows_model_and_median(history, tmp_path, monkeypatch):
     import json
-    from docx import Document
 
     history["gbm"] = ta.load_gbm(history, tmp_path / "gbm.joblib")
     assert history["gbm"] is not None
 
     async def fake_json(*_a, **_k):
         return json.dumps(raw_fields())
-
-    async def fake_chat(*_a, **_k):
-        return "Spiegazione."
     monkeypatch.setattr(ta, "chat_complete_json", fake_json)
-    monkeypatch.setattr(ta, "chat_complete", fake_chat)
-    monkeypatch.setattr(ta, "OFFERS_OUTPUT_DIR", tmp_path / "out")
     with mock.patch("datasets.embed_tenders.embed_texts", lambda texts: history["vectors"][:1]):
         context = asyncio.run(ta.search(BANDO))
-        reply = asyncio.run(ta.answer(BANDO, context))
     stats = ta._RESULTS[context]["stats"]
     assert stats["model"] is True and 0 <= stats["ribasso"] <= 100
     assert f"Ribasso suggerito (modello): {ta.fmt_pct(stats['ribasso'])}" in context
     assert f"Mediana gare simili: {ta.fmt_pct(stats['median'])}" in context
     assert stats["offer"] == ta.offer_amount(500_000, 20_000, stats["ribasso"])
     assert ta.unknown_numbers(ta.template_explanation(stats, ta._RESULTS[context]["fields"]), context) == []
-    text = "\n".join(p.text for p in Document(reply.rsplit("salvata in: ", 1)[1].strip()).paragraphs)
-    assert "Ribasso suggerito (modello)" in text and "Mediana gare simili" in text

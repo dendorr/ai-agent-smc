@@ -285,15 +285,10 @@ ANAC_DOWNLOAD_BASE_URL = _env(
 # Embeddings of tender subjects (oggetto), one row per CIG, built by
 # scripts/datasets/embed_tenders.py with EMBED_MODEL.
 TENDERS_EMB_PATH = _env_path("TENDERS_EMB_PATH", MEMORY_PATH / "tenders_emb.npz")
-# Tender agent (agent-gare): offer drafts and the company header printed on them.
-# Header defaults are neutral placeholders to be filled in by the user.
+# Eval results and tuned params, written by scripts/eval_tenders.py.
 TENDERS_EVAL_PATH = _env_path("TENDERS_EVAL_PATH", MEMORY_PATH / "eval_tenders.json")
 # Fitted ribasso model (gbm) cache; rebuilt when the DB, embeddings or params change.
 TENDERS_GBM_PATH = _env_path("TENDERS_GBM_PATH", MEMORY_PATH / "tenders_gbm.joblib")
-OFFERS_OUTPUT_DIR = _env_path("OFFERS_OUTPUT_DIR", BASE_DIR / "output" / "offerte")
-COMPANY_NAME = _env("COMPANY_NAME", "[Ragione sociale]")
-COMPANY_ADDRESS = _env("COMPANY_ADDRESS", "[Indirizzo]")
-COMPANY_VAT_NUMBER = _env("COMPANY_VAT_NUMBER", "[Partita IVA]")
 
 
 # Backward-compatible aliases.
