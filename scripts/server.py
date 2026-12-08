@@ -6,6 +6,7 @@ This server exposes four local agents through OpenAI-compatible endpoints:
 - agent-financial: spreadsheets, CSV files, and financial documents
 - agent-documents: general business documents
 - agent-gare: public tenders, ribasso suggestion and offer draft
+- bid-advisor: single entry point that routes each message to one of the above
 
 The server is designed to be used behind Open WebUI and a local LLM backend
 such as Ollama, vLLM, or SGLang.
@@ -99,6 +100,10 @@ AGENT_DESCRIPTIONS = {
         "Gare d'appalto: dal testo di un bando suggerisce il ribasso sulla base "
         "di gare simili ANAC, con intervallo tipico e importo dell'offerta"
     ),
+    "bid-advisor": (
+        "Assistente unico: smista ogni richiesta all'agente adatto (ribasso su un "
+        "bando, statistiche sulle gare passate, documenti, dati finanziari, disegni)"
+    ),
 }
 
 AGENT_MODULES = {
@@ -143,7 +148,20 @@ def load_agents() -> None:
             logger.error("Failed to load %s: %s", agent_id, exc, exc_info=True)
 
 
+def load_orchestrator() -> None:
+    """Register bid-advisor on top of the agents already loaded."""
+    try:
+        import orchestrator_agent
+
+        orchestrator_agent.AGENTS = AGENTS
+        AGENTS["bid-advisor"] = orchestrator_agent
+        logger.info("Loaded bid-advisor with routes %s", orchestrator_agent.available_routes())
+    except Exception as exc:
+        logger.error("Failed to load bid-advisor: %s", exc, exc_info=True)
+
+
 load_agents()
+load_orchestrator()
 
 
 # Authentication ---------------------------------------------------------------
