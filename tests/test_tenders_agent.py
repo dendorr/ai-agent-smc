@@ -253,3 +253,21 @@ def test_context_shows_model_and_median(history, tmp_path, monkeypatch):
     assert f"Mediana gare simili: {ta.fmt_pct(stats['median'])}" in context
     assert stats["offer"] == ta.offer_amount(500_000, 20_000, stats["ribasso"])
     assert ta.unknown_numbers(ta.template_explanation(stats, ta._RESULTS[context]["fields"]), context) == []
+
+
+def test_extraction_excerpt_long_notice():
+    filler = "Il concorrente deve rispettare le prescrizioni del presente disciplinare di gara. "
+    middle = ("Importo complessivo a base d'asta € 1.250.000,00, di cui oneri della sicurezza "
+              "non soggetti a ribasso € 35.000,00. CPV 45233140-2. Criterio: minor prezzo.")
+    text = ("Comune di Esempio. Oggetto: lavori di manutenzione strade comunali.\n\n"
+            + "\n\n".join([filler * 8] * 35) + "\n\n" + middle + "\n\n" + "\n\n".join([filler * 8] * 35))
+    assert len(text) > 45_000
+    excerpt = ta.extraction_excerpt(text, 12_000)
+    assert len(excerpt) <= 12_000
+    assert excerpt.startswith("Comune di Esempio. Oggetto")
+    for needle in ("1.250.000,00", "35.000,00", "45233140-2", "minor prezzo"):
+        assert needle in excerpt
+
+
+def test_extraction_excerpt_short_notice_unchanged():
+    assert ta.extraction_excerpt(BANDO, 12_000) is BANDO

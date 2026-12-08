@@ -44,9 +44,11 @@ from config.config import (  # noqa: E402
     TENDERS_DB_PATH,
     TENDERS_EMB_PATH,
     TENDERS_EVAL_PATH,
+    TENDERS_EXTRACT_MAX_CHARS,
     TENDERS_GBM_PATH,
 )
 import eval_tenders as et  # noqa: E402
+from documents.chunking import chunk_text  # noqa: E402
 from llm_client import LLMError, chat_complete, chat_complete_json  # noqa: E402
 
 logger = logging.getLogger("tenders_agent")
@@ -73,6 +75,19 @@ CPV_RE = re.compile(r"^(\d{8})(?:-(\d))?$")
 NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 # Trailing office/province qualifiers the model copies into the ente name.
 ENTE_SUFFIX_RE = re.compile(r"(?:\s*,\s*provincia di\s|\s+-\s*ufficio\b)[^,]*$", re.IGNORECASE)
+# Cues of the extracted fields, used to pick the chunks of a long bando worth sending to the LLM.
+# Patterns are matched on the lower-cased chunk; each match adds one point.
+EXTRACT_CUES = (
+    r"€|\beuro\b",                                              # amounts
+    r"\b\d{8}(?:-\d)?\b",                                         # CPV code
+    r"\bcpv\b",
+    r"base d'asta|base di gara|importo (?:complessivo|a base|dei lavori|dell'appalto)",
+    r"oneri (?:della |per la )?sicurezza|costi (?:della |per la )?sicurezza",
+    r"criterio|aggiudicazion|minor prezzo|prezzo più basso|economicamente più vantaggiosa|qualità.prezzo",
+    r"procedura (?:aperta|ristretta|negoziata)|affidamento diretto",
+    r"stazione appaltante|amministrazione aggiudicatrice|ente appaltante|\bcomune di\b|\bprovincia di\b",
+)
+EXTRACT_CUES_RE = [re.compile(p) for p in EXTRACT_CUES]
 
 EXTRACT_SYSTEM = """Sei un assistente che estrae dati da bandi di gara per lavori pubblici.
 Rispondi SOLO con un oggetto JSON con queste chiavi:
@@ -340,8 +355,34 @@ def _parse_json(text: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def cue_score(chunk: str) -> int:
+    low = chunk.lower()
+    return sum(len(p.findall(low)) for p in EXTRACT_CUES_RE)
+
+
+def extraction_excerpt(text: str, budget: int = TENDERS_EXTRACT_MAX_CHARS) -> str:
+    """Text unchanged if within budget, else the opening chunk plus the top cue-scoring chunks, in order."""
+    chunks = chunk_text(text) if len(text) > budget else []
+    if not chunks:
+        return text
+    sep = "\n\n"
+    keep = {0}
+    used = min(len(chunks[0]), budget)
+    ranked = sorted(range(1, len(chunks)), key=lambda i: (-cue_score(chunks[i]), i))
+    for i in ranked:
+        cost = len(sep) + len(chunks[i])
+        if used + cost <= budget:
+            keep.add(i)
+            used += cost
+    excerpt = sep.join(chunks[i] for i in sorted(keep))[:budget]
+    logger.info("bando trimmed for extraction: %d -> %d chars (%d of %d chunks)",
+                len(text), len(excerpt), len(keep), len(chunks))
+    return excerpt
+
+
 async def extract_fields(text: str, history: dict) -> dict:
-    raw = _parse_json(await chat_complete_json(LLM_MODEL_FAST, EXTRACT_SYSTEM, text))
+    # The LLM sees an excerpt; validation below runs against the full text.
+    raw = _parse_json(await chat_complete_json(LLM_MODEL_FAST, EXTRACT_SYSTEM, extraction_excerpt(text)))
     return normalize_fields(raw, text, history["regions"], history["procedures"],
                             history.get("criteri", ()), history.get("ente_natura"))
 
