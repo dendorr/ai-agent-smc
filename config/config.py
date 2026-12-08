@@ -289,6 +289,9 @@ TENDERS_EMB_PATH = _env_path("TENDERS_EMB_PATH", MEMORY_PATH / "tenders_emb.npz"
 TENDERS_EVAL_PATH = _env_path("TENDERS_EVAL_PATH", MEMORY_PATH / "eval_tenders.json")
 # Fitted ribasso model (gbm) cache; rebuilt when the DB, embeddings or params change.
 TENDERS_GBM_PATH = _env_path("TENDERS_GBM_PATH", MEMORY_PATH / "tenders_gbm.joblib")
+# Longer bando texts are cut to the most field-rich chunks before LLM extraction,
+# so they fit the model context (Ollama defaults to a few thousand tokens).
+TENDERS_EXTRACT_MAX_CHARS = _env_int("TENDERS_EXTRACT_MAX_CHARS", 12000)
 
 
 # Backward-compatible aliases.
