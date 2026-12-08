@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
 with mock.patch("chromadb.PersistentClient"), mock.patch("embeddings.open_collection"):
     import financial_agent as fa  # noqa: E402
+import sql_guard  # noqa: E402
 
 
 ROW_COUNT = 1000
@@ -141,7 +142,7 @@ def test_union_limit_applies_to_outer_result(db_path):
 
 
 def test_slow_query_times_out(db_path, monkeypatch):
-    monkeypatch.setattr(fa, "GENERATED_SQL_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(sql_guard, "GENERATED_SQL_TIMEOUT_S", 0.3)
     start = time.monotonic()
     rows = _run(
         db_path, "SELECT count(*) FROM f_sales_0001 a, f_sales_0001 b, f_sales_0001 c"
@@ -171,7 +172,7 @@ def test_deep_nesting_rejected_without_exception(db_path):
 
 
 def test_deep_union_rejected_without_exception(db_path, monkeypatch):
-    monkeypatch.setattr(fa, "GENERATED_SQL_MAX_CHARS", 1_000_000)
+    monkeypatch.setattr(sql_guard, "GENERATED_SQL_MAX_CHARS", 1_000_000)
     sql = " UNION ".join(["SELECT client FROM f_sales_0001"] * 3000)
     rows, normalized = fa.query_db_generated(db_path, sql)
     assert rows and "RecursionError" in rows[0]["error"]
