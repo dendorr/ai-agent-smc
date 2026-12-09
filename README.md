@@ -51,6 +51,8 @@ flowchart LR
   weighted neighbour median is used instead. Percentiles and the bid amount are plain Python.
 - **Numeric guard.** If the LLM's explanation contains any number that is not in the computed
   context, the explanation is replaced by a template.
+- **Long notices.** A full notice is trimmed to its most informative passages before extraction;
+  validation still runs against the full text.
 - **Same code offline and online.** The agent imports its retrieval and feature code from the
   evaluation script, so what is measured is what runs.
 
@@ -65,17 +67,33 @@ Input:  Municipality of Valfiorita (Tuscany). Open procedure, extraordinary main
         EUR 850,000.00, of which EUR 25,000.00 safety costs not subject to discount.
         Award criterion: lowest price.
 
-Output: Suggested discount (model)      22.01%
+Output: Suggested discount (model)      16.53%
         Median of 50 similar awards     11.89%
         Typical range (p25-p75)         3.90% - 19.56%
         CPV × region reference          14.91%
-        Suggested bid amount            EUR 668,401.43
+        Suggested bid amount            EUR 713,620.28
         Fields                          8 confirmed, 1 missing (authority legal nature)
         Similar awards                  top 5 with subject, authority, year, amount, discount
 ```
 
-The model estimate can fall outside the neighbour range, as it does here. The typical error is
-about 6.6 points, so the estimate and the range should be read together.
+The model estimate and the neighbour median can differ by several points, as they do here. The
+typical error is about 6.3 points, so the estimate and the range should be read together.
+
+## One entry point: bid-advisor
+
+Open WebUI shows a single model, `bid-advisor`, that routes each message to the right agent:
+
+| Route | Agent | Example request |
+|---|---|---|
+| offer | `tenders_agent.py` | a pasted notice, or "CPV 45233141-9, EUR 450,000, Lombardy: what discount?" |
+| data | `tenders_data_agent.py` | "median discount for road maintenance in Lombardy in 2024, lowest price" |
+| documents, financial, drawings | existing document agents | questions on files indexed from `data/` |
+
+A message with an 8-digit CPV code and a euro amount goes to the offer route without an LLM call;
+otherwise the small model picks the route. The data agent writes one SQL `SELECT`, which a guard
+checks (read-only, one table, capped rows, time limit) before SQLite and Python compute every
+number. ANAC labels some lowest-price awards with the OEPV prefix, so award criteria are
+classified by keyword, not by label.
 
 ## Quickstart
 
@@ -97,7 +115,10 @@ docker run -d -p 3000:8080 --add-host=host.docker.internal:host-gateway \
 ```
 
 Open http://localhost:3000 and add an OpenAI connection to `http://host.docker.internal:8000/v1`,
-with `AGENT_API_KEY` if you set one. Then select `agent-gare` and paste a notice.
+with `AGENT_API_KEY` if you set one. Then select `bid-advisor` and paste a notice or ask a question.
+
+If the models live on a slow disk, the first request after Ollama unloads the model can time out.
+Setting `OLLAMA_KEEP_ALIVE=-1` for the Ollama service keeps the model loaded.
 
 To run the tests (no models or data needed, also run in CI):
 
@@ -112,7 +133,10 @@ python -m pytest -q tests
 | `scripts/datasets/fetch_anac.py` | Resumable download, filtering and join into SQLite |
 | `scripts/datasets/embed_tenders.py` | bge-m3 embeddings of award subjects |
 | `scripts/eval_tenders.py` | Baselines, hybrid kNN, gradient boosting, tuning, bootstrap |
-| `scripts/tenders_agent.py` | Inference pipeline |
+| `scripts/orchestrator_agent.py` | `bid-advisor` router |
+| `scripts/tenders_agent.py` | Offer pipeline: extraction, retrieval, model, explanation |
+| `scripts/tenders_data_agent.py` | Questions on the award data: guarded text-to-SQL |
+| `scripts/sql_guard.py` | Validation and read-only execution of generated SQL |
 | `scripts/server.py` | FastAPI server, OpenAI-compatible, SSE streaming, optional Bearer auth |
 | `scripts/llm_client.py` | Single async LLM client with typed errors |
 | `paper/` | Technical report (LaTeX source and PDF) |

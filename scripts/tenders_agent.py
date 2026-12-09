@@ -70,6 +70,8 @@ CRITERIO_CLASSES = (
     (("MINOR PREZZO", "PREZZO PIU BASSO", "MASSIMO RIBASSO"), ("MINOR PREZZO", "PREZZO PIU BASSO")),
     (("QUALITA", "ECONOMICAMENTE PIU VANTAGGIOSA", "OEPV"), ("QUALITA PREZZO",)),
 )
+# User-facing criterio labels by criterio_class; the raw DB value stays the model input.
+CRITERIO_SHOWN = {"minor prezzo": "minor prezzo", "qualita": "offerta economicamente più vantaggiosa (qualità/prezzo)"}
 TOP_SHOWN = 5
 CPV_RE = re.compile(r"^(\d{8})(?:-(\d))?$")
 NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
@@ -103,10 +105,12 @@ Rispondi SOLO con un oggetto JSON con queste chiavi:
 - ente: stazione appaltante
 Usa null per ogni dato assente. Non inventare valori."""
 
-EXPLAIN_SYSTEM = """Sei un consulente per gare d'appalto. Spiega in italiano, in 3-5 frasi,
-il ribasso suggerito nel contesto fornito: il valore stimato dal modello statistico (se presente),
-la mediana delle gare simili e su quante gare si basa, l'intervallo tipico,
-il confronto con il riferimento per CPV e regione.
+EXPLAIN_SYSTEM = """Sei un consulente per gare d'appalto. Spiega in italiano, in 3-5 frasi, il ribasso suggerito nel contesto.
+Se c'è la riga "Ribasso suggerito (modello)": il valore viene dal modello statistico addestrato
+sulle aggiudicazioni passate (storico dell'ente, regione, procedura, criterio, importo e gare simili);
+la mediana e l'intervallo delle gare simili sono solo un confronto, non la base del calcolo.
+Se il contesto dice "modello non disponibile": il ribasso suggerito è la mediana delle gare simili.
+Indica su quante gare si basa, l'intervallo tipico e il confronto con il riferimento per CPV e regione.
 Cita dati del bando mancanti o dedotti SOLO se elencati nella riga "Campi non confermati";
 se la riga dice "nessuno", non parlare di dati mancanti o dedotti.
 Usa SOLO i numeri presenti nel contesto, scritti esattamente come nel contesto.
@@ -306,6 +310,19 @@ def normalize_criterio(value: str, criteri: list[str]) -> str | None:
     return None
 
 
+def criterio_class(value) -> str | None:
+    """'minor prezzo' or 'qualita' for a DB criterio value; None when empty.
+
+    ANAC prefixes some lowest-price awards with the OEPV label, so the class
+    comes from the lowest-price keywords, not from the prefix.
+    """
+    if not value:
+        return None
+    folded = _fold(str(value)).replace("'", "")
+    lowest_price = CRITERIO_CLASSES[0][1]
+    return "minor prezzo" if any(k in folded for k in lowest_price) else "qualita"
+
+
 def normalize_fields(raw: dict, text: str, regions: list[str], procedures: list[str],
                      criteri: list[str] = (), ente_natura: dict | None = None) -> dict:
     """Validate LLM output against the bando text and DB values.
@@ -470,6 +487,8 @@ def build_context(fields: dict, stats: dict | None, details: dict[str, dict]) ->
     for name in FIELDS:
         v = fields[name]["value"]
         shown = "-" if v is None else fmt_eur(v) if name.startswith("importo") else v
+        if name == "criterio" and v is not None:
+            shown = CRITERIO_SHOWN[criterio_class(v)]
         lines.append(f"- {LABELS[name]}: {shown} [{fields[name]['source']}]")
     unconfirmed = [f"{LABELS[n]} ({fields[n]['source']})" for n in FIELDS if fields[n]["source"] != CONFIRMED]
     lines.append("Campi non confermati: " + (", ".join(unconfirmed) if unconfirmed

@@ -247,6 +247,17 @@ def test_suggest_passes_authority_keys_to_model(history, monkeypatch):
     assert (seen["ente_cf"], seen["provincia"]) == ("CF9", "MI")
 
 
+def test_criterio_shown_clean_but_model_gets_raw_value(history, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ta, "predict_model", lambda _b, _t, _v, query, _q: seen.update(query) or 12.0)
+    fields = ta.normalize_fields(raw_fields(), BANDO, REGIONS, PROCEDURES, CRITERI)
+    stats = ta.suggest(fields, history["vectors"][0], history)
+    assert seen["criterio"] == CRITERI[0]
+    ctx = ta.build_context(fields, stats, {})
+    assert "Criterio di aggiudicazione: minor prezzo [confermato]" in ctx
+    assert "ECONOMICAMENTE" not in ctx
+
+
 def test_context_shows_model_and_median(history, tmp_path, monkeypatch):
     import json
 

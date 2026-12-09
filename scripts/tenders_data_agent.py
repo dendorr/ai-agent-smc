@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config.config import LLM_MODEL_FAST, LLM_MODEL_MAIN, TENDERS_DB_PATH  # noqa: E402
 from llm_client import LLMError, chat_complete, chat_complete_json  # noqa: E402
 from sql_guard import run_generated_sql  # noqa: E402
-from tenders_agent import CRITERIO_CLASSES, _fold, collection, unknown_numbers  # noqa: E402,F401  collection is read by server.py
+from tenders_agent import criterio_class, collection, unknown_numbers  # noqa: E402,F401  collection is read by server.py
 
 logger = logging.getLogger("tenders_data_agent")
 
@@ -96,19 +96,6 @@ def _connect() -> sqlite3.Connection:
     conn.create_aggregate("percentile_cont", 2, _PercentileCont)
     conn.create_function("criterio_classe", 1, criterio_class, deterministic=True)
     return conn
-
-
-def criterio_class(value) -> str | None:
-    """'minor prezzo' or 'qualita' for a DB criterio value; None when empty.
-
-    ANAC prefixes some lowest-price awards with the OEPV label, so the class
-    comes from the lowest-price keywords of tenders_agent, not from the prefix.
-    """
-    if not value:
-        return None
-    folded = _fold(str(value)).replace("'", "")
-    lowest_price = CRITERIO_CLASSES[0][1]
-    return "minor prezzo" if any(k in folded for k in lowest_price) else "qualita"
 
 
 def schema_prompt() -> str:
