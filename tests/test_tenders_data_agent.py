@@ -110,3 +110,14 @@ def test_answer_stream_and_count(db, monkeypatch):
         return [c async for c in tda.answer_stream("q", tda.MSG_EMPTY)]
 
     assert run(collect()) == [tda.MSG_EMPTY]
+
+
+def test_criterio_class_ignores_misleading_oepv_prefix():
+    assert tda.criterio_class("OFFERTA ECONOMICAMENTE PIÙ VANTAGGIOSA: CRITERIO DEL MINOR PREZZO") == "minor prezzo"
+    assert tda.criterio_class("OFFERTA ECONOMICAMENTE PIÙ VANTAGGIOSA: MIGLIOR RAPPORTO QUALITÀ / PREZZO") == "qualita"
+    assert tda.criterio_class("") is None
+
+
+def test_criterio_classe_usable_in_generated_sql(db):
+    rows, _sql = tda.run_query("SELECT COUNT(*) AS n FROM tenders WHERE criterio_classe(criterio) = 'minor prezzo'")
+    assert rows[0]["n"] == 120

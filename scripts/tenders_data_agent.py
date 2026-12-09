@@ -29,14 +29,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config.config import LLM_MODEL_FAST, LLM_MODEL_MAIN, TENDERS_DB_PATH  # noqa: E402
 from llm_client import LLMError, chat_complete, chat_complete_json  # noqa: E402
 from sql_guard import run_generated_sql  # noqa: E402
-from tenders_agent import collection, unknown_numbers  # noqa: E402,F401  collection is read by server.py
+from tenders_agent import CRITERIO_CLASSES, _fold, collection, unknown_numbers  # noqa: E402,F401  collection is read by server.py
 
 logger = logging.getLogger("tenders_data_agent")
 
 TABLE = "tenders"
 MAX_ROWS = 50
 # Columns whose distinct values are shown to the model, so its filters match the DB wording.
-EXAMPLE_COLUMNS = ("regione", "tipo_procedura", "criterio", "cpv")
+EXAMPLE_COLUMNS = ("regione", "tipo_procedura", "cpv")
 EXAMPLE_VALUES = 25
 RESULT_HEADER = "Risultato della query sui dati di aggiudicazione"
 
@@ -53,6 +53,8 @@ Regole:
 - usa solo la tabella tenders e solo le colonne elencate
 - per i filtri sui testi usa i valori di esempio, con LIKE e % se serve
 - per il CPV usa il prefisso, es. cpv LIKE '4523%'
+- per il criterio di aggiudicazione NON filtrare la colonna criterio: usa criterio_classe(criterio),
+  che vale 'minor prezzo' oppure 'qualita' (offerta economicamente più vantaggiosa valutata sulla qualità)
 - per la mediana usa MEDIAN(colonna); per altri percentili PERCENTILE_CONT(colonna, 0.25)
 - ribasso è una percentuale; gli importi sono in euro
 - dai nomi chiari alle colonne calcolate (AS ...) e restituisci poche righe
@@ -85,14 +87,28 @@ class _PercentileCont:
         return s[lo] + (s[hi] - s[lo]) * (k - lo)
 
 
-EXTRA_FUNCTIONS = frozenset({"percentile_cont"})
+EXTRA_FUNCTIONS = frozenset({"percentile_cont", "criterio_classe"})
 
 
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(f"{Path(TENDERS_DB_PATH).resolve().as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     conn.create_aggregate("percentile_cont", 2, _PercentileCont)
+    conn.create_function("criterio_classe", 1, criterio_class, deterministic=True)
     return conn
+
+
+def criterio_class(value) -> str | None:
+    """'minor prezzo' or 'qualita' for a DB criterio value; None when empty.
+
+    ANAC prefixes some lowest-price awards with the OEPV label, so the class
+    comes from the lowest-price keywords of tenders_agent, not from the prefix.
+    """
+    if not value:
+        return None
+    folded = _fold(str(value)).replace("'", "")
+    lowest_price = CRITERIO_CLASSES[0][1]
+    return "minor prezzo" if any(k in folded for k in lowest_price) else "qualita"
 
 
 def schema_prompt() -> str:
