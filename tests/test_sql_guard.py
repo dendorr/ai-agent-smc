@@ -1,16 +1,13 @@
-"""Smoke tests for the model-generated SQL guard in scripts/financial_agent.py.
+"""Smoke tests for the model-generated SQL guard in scripts/sql_guard.py.
 
-These tests do not call Ollama or touch the real ChromaDB: the persistent client
-and collection opening are patched during import, and every test runs against a
-temporary SQLite file.
+Every test runs against a temporary SQLite file; no LLM is involved.
 """
 
-import asyncio
 import os
 import sqlite3
 import sys
 import time
-from unittest import mock
+from pathlib import Path
 
 import pytest
 
@@ -18,10 +15,10 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
-with mock.patch("chromadb.PersistentClient"), mock.patch("embeddings.open_collection"):
-    import financial_agent as fa  # noqa: E402
 import sql_guard  # noqa: E402
 
+# Tables the caller exposes to the model; f_hidden_0003 and _file_schemas are not among them.
+ALLOWED_TABLES = {"f_sales_0001", "f_other_0002", "f_view_0004"}
 
 ROW_COUNT = 1000
 
@@ -43,7 +40,7 @@ def db_path(tmp_path):
     )
     conn.executemany('INSERT INTO "f_other_0002" VALUES (?, ?)', [("X", 1.0), ("Y", 2.0)])
     conn.execute("INSERT INTO \"f_hidden_0003\" VALUES ('do-not-read')")
-    # A view registered as indexed that reads a non-indexed table
+    # An allowed view that reads a table outside the allowed set
     conn.execute('CREATE VIEW "f_view_0004" AS SELECT secret FROM "f_hidden_0003"')
     conn.execute("INSERT INTO _file_schemas VALUES ('f_view_0004')")
     conn.commit()
@@ -55,8 +52,18 @@ def _ok(rows):
     return bool(rows) and "error" not in rows[0]
 
 
+def _query(path, sql):
+    """Read-only connection plus run_generated_sql, as tenders_data_agent does."""
+    conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        return sql_guard.run_generated_sql(conn, sql, ALLOWED_TABLES)
+    finally:
+        conn.close()
+
+
 def _run(path, sql):
-    rows, _ = fa.query_db_generated(path, sql)
+    rows, _ = _query(path, sql)
     return rows
 
 
@@ -129,7 +136,7 @@ def test_dangerous_queries_blocked(db_path, sql):
 def test_limit_is_added_or_capped(db_path, limit_clause):
     rows = _run(db_path, f"SELECT * FROM f_sales_0001 {limit_clause}")
     assert _ok(rows)
-    assert len(rows) == fa.GENERATED_SQL_MAX_LIMIT
+    assert len(rows) == sql_guard.GENERATED_SQL_MAX_LIMIT
 
 
 def test_lower_limit_is_kept(db_path):
@@ -138,7 +145,7 @@ def test_lower_limit_is_kept(db_path):
 
 def test_union_limit_applies_to_outer_result(db_path):
     sql = "SELECT amount FROM f_sales_0001 UNION ALL SELECT amount FROM f_other_0002"
-    assert len(_run(db_path, sql)) == fa.GENERATED_SQL_MAX_LIMIT
+    assert len(_run(db_path, sql)) == sql_guard.GENERATED_SQL_MAX_LIMIT
 
 
 def test_slow_query_times_out(db_path, monkeypatch):
@@ -151,22 +158,10 @@ def test_slow_query_times_out(db_path, monkeypatch):
     assert time.monotonic() - start < 3
 
 
-def test_internal_query_db_still_reads_schemas(db_path):
-    rows = fa.query_db(db_path, "SELECT table_name FROM _file_schemas")
-    assert {r["table_name"] for r in rows} == {"f_sales_0001", "f_other_0002", "f_view_0004"}
-
-
-def test_internal_query_db_is_read_only(db_path):
-    tables_before = _table_count(db_path)
-    rows = fa.query_db(db_path, 'DROP TABLE "f_sales_0001"')
-    assert rows and "error" in rows[0]
-    assert _table_count(db_path) == tables_before
-
-
 def test_deep_nesting_rejected_without_exception(db_path):
     sql = "SELECT " + "(" * 3000 + "1" + ")" * 3000 + " FROM f_sales_0001"
-    assert len(sql) <= fa.GENERATED_SQL_MAX_CHARS
-    rows, normalized = fa.query_db_generated(db_path, sql)
+    assert len(sql) <= sql_guard.GENERATED_SQL_MAX_CHARS
+    rows, normalized = _query(db_path, sql)
     assert rows and "RecursionError" in rows[0]["error"]
     assert normalized is None
 
@@ -174,14 +169,14 @@ def test_deep_nesting_rejected_without_exception(db_path):
 def test_deep_union_rejected_without_exception(db_path, monkeypatch):
     monkeypatch.setattr(sql_guard, "GENERATED_SQL_MAX_CHARS", 1_000_000)
     sql = " UNION ".join(["SELECT client FROM f_sales_0001"] * 3000)
-    rows, normalized = fa.query_db_generated(db_path, sql)
+    rows, normalized = _query(db_path, sql)
     assert rows and "RecursionError" in rows[0]["error"]
     assert normalized is None
 
 
 def test_overlong_sql_rejected(db_path):
     sql = "SELECT client FROM f_sales_0001 WHERE client = '" + "x" * 10_001 + "'"
-    rows, normalized = fa.query_db_generated(db_path, sql)
+    rows, normalized = _query(db_path, sql)
     assert rows and "too long" in rows[0]["error"]
     assert normalized is None
 
@@ -196,35 +191,22 @@ def test_huge_group_concat_hits_length_limit(db_path):
     assert "too big" in rows[0]["error"]
 
 
-def test_view_cannot_reach_non_indexed_table(db_path):
+def test_view_cannot_reach_table_outside_allowed_set(db_path):
     rows = _run(db_path, 'SELECT * FROM "f_view_0004"')
     assert rows and "error" in rows[0]
     assert "f_hidden_0003" in rows[0]["error"]
 
 
 def test_authorizer_denies_read_outside_allowed_set():
-    auth = fa._make_generated_sql_authorizer({"f_sales_0001"})
-    assert auth(fa.sqlite3.SQLITE_READ, "f_sales_0001", "client", "main", None) == fa.sqlite3.SQLITE_OK
-    assert auth(fa.sqlite3.SQLITE_READ, "f_hidden_0003", "secret", "main", None) == fa.sqlite3.SQLITE_DENY
-    assert auth(fa.sqlite3.SQLITE_READ, "_file_schemas", "table_name", "main", None) == fa.sqlite3.SQLITE_DENY
+    auth = sql_guard._make_generated_sql_authorizer({"f_sales_0001"})
+    assert auth(sqlite3.SQLITE_READ, "f_sales_0001", "client", "main", None) == sqlite3.SQLITE_OK
+    assert auth(sqlite3.SQLITE_READ, "f_hidden_0003", "secret", "main", None) == sqlite3.SQLITE_DENY
+    assert auth(sqlite3.SQLITE_READ, "_file_schemas", "table_name", "main", None) == sqlite3.SQLITE_DENY
 
 
 def test_returns_normalized_sql(db_path):
-    rows, normalized = fa.query_db_generated(
+    rows, normalized = _query(
         db_path, "SELECT client FROM f_sales_0001 /* note */ LIMIT 99999"
     )
     assert _ok(rows)
-    assert normalized == f"SELECT client FROM f_sales_0001 LIMIT {fa.GENERATED_SQL_MAX_LIMIT}"
-
-
-def test_adaptive_context_shows_normalized_sql(db_path, monkeypatch):
-    async def fake_route_query(query, schemas):
-        return [{"table": "f_sales_0001", "sql": "SELECT client FROM f_sales_0001 -- c"}]
-
-    monkeypatch.setattr(fa, "route_query", fake_route_query)
-    monkeypatch.setattr(fa, "GENERIC_DB", db_path)
-    schemas = [{"table_name": "f_sales_0001", "filename": "sales.xlsx", "sheet": "S1",
-                "row_count": ROW_COUNT}]
-    context = asyncio.run(fa.adaptive_sql_context("q", schemas))
-    assert f"SQL: SELECT client FROM f_sales_0001 LIMIT {fa.GENERATED_SQL_MAX_LIMIT}" in context
-    assert "-- c" not in context
+    assert normalized == f"SELECT client FROM f_sales_0001 LIMIT {sql_guard.GENERATED_SQL_MAX_LIMIT}"

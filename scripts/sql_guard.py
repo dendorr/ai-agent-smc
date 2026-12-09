@@ -2,7 +2,7 @@
 
 Layers: sqlglot validation (single SELECT, allowed tables, capped LIMIT), a
 restrictive sqlite3 authorizer, a value size limit and a wall-clock limit.
-Shared by financial_agent.py and tenders_data_agent.py.
+Used by tenders_data_agent.py.
 """
 
 import logging
@@ -34,8 +34,6 @@ _ALLOWED_SQL_FUNCTIONS = frozenset({
     # dates
     "date", "time", "datetime", "julianday", "strftime", "unixepoch",
 })
-
-_DENIED_TABLES = frozenset({"_file_schemas"})
 
 # Wall-clock limit for one model-generated query; the progress handler aborts it after this.
 GENERATED_SQL_TIMEOUT_S = 5.0
@@ -86,8 +84,7 @@ def _make_generated_sql_authorizer(allowed_tables: set, extra_functions: frozens
             return sqlite3.SQLITE_OK
         if action == sqlite3.SQLITE_READ:
             table = (arg1 or "").lower()
-            if (not table or table not in allowed_tables
-                    or table in _DENIED_TABLES or table.startswith("sqlite_")):
+            if not table or table not in allowed_tables or table.startswith("sqlite_"):
                 return _deny(action, arg1, arg2)
             return sqlite3.SQLITE_OK
         if action == sqlite3.SQLITE_FUNCTION:

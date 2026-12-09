@@ -1,12 +1,10 @@
 """Multi-agent OpenAI-compatible API server.
 
-This server exposes four local agents through OpenAI-compatible endpoints:
+This server exposes the tender agents through OpenAI-compatible endpoints:
 
-- agent-drawings: technical drawings and CAD-related files
-- agent-financial: spreadsheets, CSV files, and financial documents
-- agent-documents: general business documents
 - agent-gare: public tenders, ribasso suggestion and offer draft
-- bid-advisor: single entry point that routes each message to one of the above
+- bid-advisor: single entry point that routes each message to the offer
+  pipeline or to the tender data analyst
 
 The server is designed to be used behind Open WebUI and a local LLM backend
 such as Ollama, vLLM, or SGLang.
@@ -84,32 +82,17 @@ GENERIC_ERROR_MESSAGE = (
 # Agent metadata ---------------------------------------------------------------
 
 AGENT_DESCRIPTIONS = {
-    "agent-drawings": (
-        "Technical drawings: DXF, STP, IFC, SVG, STL, technical PDFs, "
-        "geometry, layers, and materials"
-    ),
-    "agent-financial": (
-        "Financial documents: Excel, CSV, financial PDFs, budgets, invoices, "
-        "and tabular data"
-    ),
-    "agent-documents": (
-        "Business documents: PDF, PPTX, Word, Markdown, reports, "
-        "presentations, and manuals"
-    ),
     "agent-gare": (
         "Gare d'appalto: dal testo di un bando suggerisce il ribasso sulla base "
         "di gare simili ANAC, con intervallo tipico e importo dell'offerta"
     ),
     "bid-advisor": (
         "Assistente unico: smista ogni richiesta all'agente adatto (ribasso su un "
-        "bando, statistiche sulle gare passate, documenti, dati finanziari, disegni)"
+        "bando o statistiche sulle gare passate)"
     ),
 }
 
 AGENT_MODULES = {
-    "agent-drawings": "drawings_agent",
-    "agent-financial": "financial_agent",
-    "agent-documents": "documents_agent",
     "agent-gare": "tenders_agent",
 }
 
@@ -143,7 +126,7 @@ def load_agents() -> None:
             module = importlib.import_module(module_name)
             count = module.collection.count()
             AGENTS[agent_id] = module
-            logger.info("Loaded %s with %s indexed chunks", agent_id, f"{count:,}")
+            logger.info("Loaded %s with %s records", agent_id, f"{count:,}")
         except Exception as exc:
             logger.error("Failed to load %s: %s", agent_id, exc, exc_info=True)
 

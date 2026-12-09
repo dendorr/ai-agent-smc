@@ -5,7 +5,7 @@ set -euo pipefail
 PROJECT_DIR="${PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 VENV_DIR="${VENV_DIR:-$HOME/ai-env}"
 
-echo "Starting AI Agent SMC setup..."
+echo "Starting Bid Advisor setup..."
 echo "Project directory: $PROJECT_DIR"
 echo "Virtualenv: $VENV_DIR"
 
@@ -16,17 +16,7 @@ sudo apt-get install -y \
   python3.12-venv \
   python3.12-dev \
   python3-pip \
-  tesseract-ocr \
-  tesseract-ocr-ita \
-  tesseract-ocr-eng \
-  libtesseract-dev \
-  libgl1 \
-  libglib2.0-0 \
-  libsm6 \
-  libxext6 \
-  libxrender-dev \
   libgomp1 \
-  build-essential \
   git \
   curl \
   wget
@@ -64,13 +54,6 @@ python -m pip install -r "$PROJECT_DIR/requirements.txt"
 echo "Creating runtime directories..."
 mkdir -p "$PROJECT_DIR/memory"
 mkdir -p "$PROJECT_DIR/logs"
-mkdir -p "$PROJECT_DIR/chroma/financial"
-mkdir -p "$PROJECT_DIR/chroma/documents"
-mkdir -p "$PROJECT_DIR/chroma/drawings"
-mkdir -p "$PROJECT_DIR/markdown_cache"
-mkdir -p "$PROJECT_DIR/data/financial"
-mkdir -p "$PROJECT_DIR/data/documents"
-mkdir -p "$PROJECT_DIR/data/drawings"
 
 deactivate
 
@@ -93,20 +76,19 @@ Next steps:
      --name open-webui \\
      ghcr.io/open-webui/open-webui:main
 
-3. Start the agent server:
+3. Build the tender data, embeddings and evaluation:
 
    source "$VENV_DIR/bin/activate"
+   python "$PROJECT_DIR/scripts/datasets/fetch_anac.py"
+   python "$PROJECT_DIR/scripts/datasets/embed_tenders.py"
+   python "$PROJECT_DIR/scripts/eval_tenders.py"
+
+4. Start the agent server:
+
    cd "$PROJECT_DIR/scripts"
    python server.py
 
-4. Start the watcher in another terminal:
-
-   source "$VENV_DIR/bin/activate"
-   cd "$PROJECT_DIR/scripts"
-   python watcher.py
-
-5. In Open WebUI, configure this OpenAI-compatible endpoint:
-
-   http://127.0.0.1:8000/v1
+5. In Open WebUI, add the OpenAI-compatible endpoint
+   http://host.docker.internal:8000/v1 and select bid-advisor.
 
 NEXT_STEPS

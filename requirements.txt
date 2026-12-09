@@ -1,4 +1,4 @@
-# AI Agent SMC - Python dependencies
+# Bid Advisor - Python dependencies
 # Install with:
 #   python -m pip install -r requirements.txt
 
@@ -8,62 +8,17 @@ python-dotenv
 # API server
 fastapi
 uvicorn[standard]
-python-multipart
 pydantic
 
 # LLM client - OpenAI-compatible APIs: Ollama, vLLM, SGLang
 openai
 
-# SQL validation for model-generated queries (financial_agent)
-sqlglot==30.23.0
-
-# Vector database
-chromadb
-# Required by chromadb OllamaEmbeddingFunction (scripts/embeddings.py)
+# Embeddings of tender subjects via the Ollama /api/embed endpoint
 ollama
 
-# Excel, CSV and tables
-openpyxl
-pandas
-tabulate
-xlrd
+# SQL validation for model-generated queries (sql_guard.py)
+sqlglot==30.23.0
 
-# PDF processing
-PyMuPDF
-pdfplumber
-markitdown
-
-# PowerPoint and Word
-python-pptx
-python-docx
-
-# OCR
-# System packages required:
-#   tesseract-ocr
-#   tesseract-ocr-ita
-#   tesseract-ocr-eng
-pytesseract
-easyocr
-Pillow
-
-# CAD and technical files
-ezdxf
-lxml
-numpy-stl
-# STL parsing in drawings_agent (numpy-stl is the fallback)
-trimesh
-# IFC/BIM parsing in drawings_agent
-ifcopenshell
-# DXF preview rendering via ezdxf.addons.drawing.matplotlib
-matplotlib
-
-# File watching
-watchdog
-
-# Embeddings
-sentence-transformers
-onnxruntime
-
-# Numeric processing
+# Numeric processing and the ribasso model
 numpy
-scikit-learn  # eval_tenders.py gbm method
+scikit-learn

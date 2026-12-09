@@ -31,7 +31,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from config.config import EMBED_MODEL, TENDERS_DB_PATH, TENDERS_EMB_PATH  # noqa: E402
+from config.config import EMBED_BASE_URL, EMBED_MODEL, EMBED_TIMEOUT_SECONDS, TENDERS_DB_PATH, TENDERS_EMB_PATH  # noqa: E402
 
 
 def normalize(vectors: np.ndarray) -> np.ndarray:
@@ -41,10 +41,11 @@ def normalize(vectors: np.ndarray) -> np.ndarray:
 
 
 def embed_texts(texts: list[str]) -> np.ndarray:
-    """Embed texts with the shared embedding function; return normalized float32 rows."""
-    from embeddings import get_embedding_function
+    """Embed texts with EMBED_MODEL via the Ollama /api/embed endpoint; return normalized float32 rows."""
+    import ollama
 
-    return normalize(np.array(get_embedding_function()(texts)))
+    client = ollama.Client(host=EMBED_BASE_URL, timeout=EMBED_TIMEOUT_SECONDS)
+    return normalize(np.array(client.embed(model=EMBED_MODEL, input=texts)["embeddings"]))
 
 
 def load_index(path: Path = Path(TENDERS_EMB_PATH)) -> tuple[np.ndarray, np.ndarray]:

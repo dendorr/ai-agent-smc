@@ -1,4 +1,4 @@
-"""Text chunking helpers for the documents agent."""
+"""Paragraph and sentence chunking, used to trim long tender notices before field extraction."""
 
 from __future__ import annotations
 

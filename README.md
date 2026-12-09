@@ -81,13 +81,12 @@ typical error is about 6.3 points, so the estimate and the range should be read 
 
 ## One entry point: bid-advisor
 
-Open WebUI shows a single model, `bid-advisor`, that routes each message to the right agent:
+Open WebUI shows a single model, `bid-advisor`, that routes each message to one of two agents:
 
 | Route | Agent | Example request |
 |---|---|---|
 | offer | `tenders_agent.py` | a pasted notice, or "CPV 45233141-9, EUR 450,000, Lombardy: what discount?" |
 | data | `tenders_data_agent.py` | "median discount for road maintenance in Lombardy in 2024, lowest price" |
-| documents, financial, drawings | existing document agents | questions on files indexed from `data/` |
 
 A message with an 8-digit CPV code and a euro amount goes to the offer route without an LLM call;
 otherwise the small model picks the route. The data agent writes one SQL `SELECT`, which a guard
@@ -147,4 +146,4 @@ The data is ANAC open data (`cig`, `aggiudicazioni`, `stazioni-appaltanti`), © 
 Anticorruzione. Datasets that identify companies or people are never downloaded, and raw data is
 not committed. See [DATA_LICENSES.md](DATA_LICENSES.md).
 
-The code is source-available for portfolio purposes; all rights reserved.
+The code is released under the [MIT License](LICENSE). The ANAC data keeps its own license.

@@ -1,4 +1,4 @@
-"""bid-advisor: single entry point that routes each message to one existing agent.
+"""bid-advisor: single entry point that routes each message to the offer or the data agent.
 
 server.py sets AGENTS to its loaded agents dict. The fast model picks a route
 among the available agents; a deterministic pre-check sends obvious tender
@@ -34,9 +34,6 @@ DATA_ROUTE = "dati"
 ROUTES = {
     "offerta": ("agent-gare", "l'utente incolla un bando di gara o ne descrive uno e vuole un ribasso o un'offerta suggerita"),
     DATA_ROUTE: (None, "domanda statistica sulle gare aggiudicate in passato: mediane, conteggi o andamenti per regione, CPV o anno"),
-    "documenti": ("agent-documents", "domanda su documenti aziendali: PDF, Word, presentazioni, manuali, relazioni"),
-    "finanziario": ("agent-financial", "domanda su documenti finanziari: Excel, CSV, bilanci, fatture, dati tabellari"),
-    "disegni": ("agent-drawings", "domanda su disegni tecnici: DXF, STP, IFC, STL, geometrie, layer, materiali"),
 }
 
 CPV_RE = re.compile(r"(?<!\d)\d{8}(?:-\d)?(?!\d)")

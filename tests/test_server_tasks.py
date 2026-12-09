@@ -3,7 +3,6 @@
 import os
 import sys
 from types import SimpleNamespace
-from unittest import mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,8 +11,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
-with mock.patch("chromadb.PersistentClient"), mock.patch("embeddings.open_collection"):
-    import server  # noqa: E402
+import server  # noqa: E402
 
 TASK = "### Task:\nGenerate a concise, 3-5 word title for the chat."
 

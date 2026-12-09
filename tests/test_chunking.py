@@ -1,4 +1,4 @@
-"""Tests for scripts/documents/chunking.py."""
+"""Tests for scripts/chunking.py."""
 
 import os
 import sys
@@ -7,7 +7,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_ROOT)
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
-from documents.chunking import chunk_text  # noqa: E402
+from chunking import chunk_text  # noqa: E402
 
 
 def test_empty_input():

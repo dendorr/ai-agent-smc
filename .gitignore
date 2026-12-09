@@ -44,10 +44,6 @@ temp/
 *.tmp
 *.bak
 
-# CAD conversion temporary files
-oda_in_*/
-oda_out_*/
-
 # System files
 .DS_Store
 Thumbs.db

@@ -136,8 +136,7 @@ def test_collection_count(history):
 
 
 def test_server_lists_agent_gare():
-    with mock.patch("chromadb.PersistentClient"), mock.patch("embeddings.open_collection"):
-        import server
+    import server
     assert server.AGENT_MODULES["agent-gare"] == "tenders_agent"
     from fastapi.testclient import TestClient
     with mock.patch.object(server, "AGENT_API_KEY", ""):

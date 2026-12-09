@@ -48,7 +48,7 @@ from config.config import (  # noqa: E402
     TENDERS_GBM_PATH,
 )
 import eval_tenders as et  # noqa: E402
-from documents.chunking import chunk_text  # noqa: E402
+from chunking import chunk_text  # noqa: E402
 from llm_client import LLMError, chat_complete, chat_complete_json  # noqa: E402
 
 logger = logging.getLogger("tenders_agent")
