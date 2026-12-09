@@ -73,7 +73,10 @@ GBM_FOLDS = 5
 GBM_MAX_CATEGORIES = 250  # HistGradientBoosting caps categories below max_bins (255)
 GBM_CATEGORICAL = ("cpv2", "cpv3", "cpv5", "regione", "ente_natura", "tipo_procedura", "criterio")
 GBM_NUMERIC = ("log_importo", "sicurezza_share", "month", "accordo_quadro",
-               "nb_median", "nb_p25", "nb_p75", "nb_top_sim", "group_baseline")
+               "nb_median", "nb_p25", "nb_p75", "nb_top_sim", "group_baseline",
+               "ente_median", "ente_n", "ente_shrunk", "prov_shrunk")
+AUTHORITY_COLUMNS = ("ente_median", "ente_n", "ente_shrunk", "prov_shrunk")
+HISTORY_PRIOR_WEIGHT = 5.0  # pseudo-rows of the train median in the shrunk ente/provincia means
 # Known only after the award: never a feature (checked by tests).
 POST_AWARD_FIELDS = ("ribasso", "n_offerte", "importo_aggiudicazione", "data_aggiudicazione")
 BOOTSTRAP_PAIRS = [("gbm", "hybrid"), ("gbm", "group")]
@@ -295,17 +298,35 @@ def _base_columns(r: dict) -> dict:
     }
 
 
+def authority_columns(train: list[dict], rows: list[dict], prior_weight: float = HISTORY_PRIOR_WEIGHT) -> dict:
+    """Past ribasso in train of the same authority (ente_cf: median, count, shrunk mean) and provincia (shrunk mean)."""
+    prior = float(np.median([r["ribasso"] for r in train])) if train else np.nan
+    out = {}
+    for key, prefix in (("ente_cf", "ente"), ("provincia", "prov")):
+        history = defaultdict(list)
+        for r in train:
+            if r.get(key):
+                history[r[key]].append(r["ribasso"])
+        past = [history.get(r.get(key) or None, []) for r in rows]
+        out[f"{prefix}_median"] = [float(np.median(p)) if p else np.nan for p in past]
+        out[f"{prefix}_n"] = [float(len(p)) for p in past]
+        out[f"{prefix}_shrunk"] = [(sum(p) + prior_weight * prior) / (len(p) + prior_weight) if p else np.nan
+                                   for p in past]
+    return {name: np.array(out[name], dtype=float) for name in AUTHORITY_COLUMNS}
+
+
 def neighbour_columns(train: list[dict], rows: list[dict], train_vecs: np.ndarray, vecs: np.ndarray,
                       params: dict, exclude_self: bool, chunk: int = 4096) -> dict:
-    """Hybrid neighbour statistics and group baseline for rows, from train only.
+    """Hybrid neighbour statistics, group baseline and authority history for rows, from train only.
 
     exclude_self=True means rows is train itself: each row's own lot and its
-    sibling lots are dropped from its neighbour pool, and the group baseline is
-    computed out-of-fold with siblings kept in the same fold.
+    sibling lots are dropped from its neighbour pool, and the group baseline and
+    authority history are computed out-of-fold with siblings kept in the same fold.
     """
     if not exclude_self:
         pool_idx, pool_sims = semantic_pool(train_vecs, vecs)
         group = predict_group(train, rows)
+        authority = authority_columns(train, rows)
     else:
         keys = [_sibling_key(r) for r in train]
         counts = defaultdict(int)
@@ -320,11 +341,15 @@ def neighbour_columns(train: list[dict], rows: list[dict], train_vecs: np.ndarra
         pool_sims = np.take_along_axis(pool_sims, order, axis=1)
         fold = np.array([zlib.crc32(repr(k).encode()) % GBM_FOLDS for k in keys])
         group = np.zeros(len(rows))
+        authority = {name: np.full(len(rows), np.nan) for name in AUTHORITY_COLUMNS}
         for f in range(GBM_FOLDS):
             inside = fold == f
             if inside.any():
-                group[inside] = predict_group([r for r, i in zip(train, inside) if not i],
-                                              [r for r, i in zip(train, inside) if i])
+                outside_rows = [r for r, i in zip(train, inside) if not i]
+                inside_rows = [r for r, i in zip(train, inside) if i]
+                group[inside] = predict_group(outside_rows, inside_rows)
+                for name, values in authority_columns(outside_rows, inside_rows).items():
+                    authority[name][inside] = values
     # Row chunks bound the (rows x pool) match arrays, the RAM peak when rows is all history.
     quantiles = {"nb_median": 0.5, "nb_p25": 0.25, "nb_p75": 0.75}
     out = {name: [] for name in quantiles}
@@ -335,7 +360,7 @@ def neighbour_columns(train: list[dict], rows: list[dict], train_vecs: np.ndarra
         for name, q in quantiles.items():
             out[name].append(weighted_quantile(values, weights, q))
     return {**{name: np.concatenate(v) for name, v in out.items()},
-            "nb_top_sim": pool_sims[:, 0], "group_baseline": np.asarray(group, dtype=float)}
+            "nb_top_sim": pool_sims[:, 0], "group_baseline": np.asarray(group, dtype=float), **authority}
 
 
 def gbm_matrix(train: list[dict], rows: list[dict], train_vecs: np.ndarray, vecs: np.ndarray,

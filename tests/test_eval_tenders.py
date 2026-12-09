@@ -217,6 +217,22 @@ def test_gbm_train_neighbours_exclude_self_and_siblings():
     assert not np.any(nb["nb_median"] == np.arange(len(train)))
 
 
+def test_authority_history_excludes_self_and_siblings():
+    # Two lots of one gara (same ente and date) plus one earlier gara of the same ente.
+    lot = {**full_row(0, 1, 2023), "cig": "A", "ente_cf": "E1", "data_pubblicazione": "2023-05-01", "ribasso": 40.0}
+    train = [lot, {**lot, "cig": "B"}, {**lot, "cig": "C", "data_pubblicazione": "2023-01-01", "ribasso": 10.0},
+             {**lot, "cig": "D", "ente_cf": None, "ribasso": 20.0}]
+    train = [{**r, "provincia": "PA"} for r in train]
+    out = et.authority_columns(train, [{"ente_cf": "E1"}, {"ente_cf": "E9", "provincia": "PA"}, {}], prior_weight=1.0)
+    assert out["ente_n"].tolist() == [3.0, 0.0, 0.0] and out["ente_median"][0] == 40.0
+    assert out["ente_shrunk"][0] == (90.0 + 30.0) / 4 and np.isnan(out["ente_median"][1:]).all()
+    assert out["prov_shrunk"][1] == (110.0 + 30.0) / 5 and np.isnan(out["prov_shrunk"][[0, 2]]).all()
+    tv = np.array([unit(5)] * len(train))
+    nb = et.neighbour_columns(train, train, tv, tv, HYB, exclude_self=True)
+    # Lots A and B never see each other's ribasso; at most the earlier gara C (10.0).
+    assert np.all(np.isnan(nb["ente_median"][:2]) | (nb["ente_median"][:2] == 10.0))
+
+
 def test_gbm_tune_and_predict_run():
     train, test, tv, sv = gbm_split()
     grid = {"learning_rate": (0.1,), "max_leaf_nodes": (15,), "min_samples_leaf": (5,)}

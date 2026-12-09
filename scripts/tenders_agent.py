@@ -198,6 +198,10 @@ def load_history() -> dict:
         ente_natura = {_fold(name): natura for name, natura in conn.execute(
             "SELECT ente_nome, ente_natura FROM tenders WHERE ente_nome IS NOT NULL AND ente_natura != '' "
             "GROUP BY ente_nome, ente_natura ORDER BY COUNT(*)")}
+        # Same lookup for the authority keys of the gbm history features (never shown to the user).
+        ente_keys = {_fold(name): (cf, provincia) for name, cf, provincia in conn.execute(
+            "SELECT ente_nome, ente_cf, provincia FROM tenders WHERE ente_nome IS NOT NULL AND ente_cf != '' "
+            "GROUP BY ente_nome, ente_cf, provincia ORDER BY COUNT(*)")}
     finally:
         conn.close()
     rows = et.load_rows(Path(TENDERS_DB_PATH), years)
@@ -213,7 +217,7 @@ def load_history() -> dict:
         logger.warning("%s missing, using default hybrid and gbm params", TENDERS_EVAL_PATH)
     history = {"rows": rows, "vectors": et.align_vectors(rows, cigs, vectors) if rows else vectors,
                "params": params, "gbm_params": gbm_params, "regions": regions, "procedures": procedures,
-               "criteri": criteri, "ente_natura": ente_natura}
+               "criteri": criteri, "ente_natura": ente_natura, "ente_keys": ente_keys}
     history["gbm"] = load_gbm(history)
     _history = history
     return _history
@@ -412,8 +416,9 @@ def suggest(fields: dict, query_vec: np.ndarray, history: dict, exclude: set[str
     for name, weight in (("cpv", "w_cpv"), ("tipo_procedura", "w_proc"), ("importo_base", "w_imp")):
         if value[name] is None:
             params[weight] = 0.0
+    ente_cf, provincia = history.get("ente_keys", {}).get(_fold(value["ente"] or ""), (None, None))
     # Bando-time row in the DB schema; publication month is taken as today.
-    query = {"cig": None, "oggetto": value["oggetto"], "cpv": value["cpv"], "regione": value["regione"],
+    query = {"ente_cf": ente_cf, "provincia": provincia, "cig": None, "oggetto": value["oggetto"], "cpv": value["cpv"], "regione": value["regione"],
              "tipo_procedura": value["tipo_procedura"], "criterio": value["criterio"],
              "ente_natura": value["ente_natura"], "importo_base": value["importo_base"],
              "importo_sicurezza": value["importo_sicurezza"], "data_pubblicazione": f"{datetime.now():%Y-%m-%d}"}

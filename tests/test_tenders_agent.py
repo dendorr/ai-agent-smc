@@ -151,10 +151,11 @@ def test_warmup_populates_cache(tmp_path, monkeypatch):
     db = tmp_path / "tenders.sqlite"
     conn = sqlite3.connect(db)
     conn.execute("CREATE TABLE tenders (cig TEXT, oggetto TEXT, cpv TEXT, regione TEXT, tipo_procedura TEXT, "
-                 "importo_base REAL, ribasso REAL, ente_nome TEXT, anno INTEGER, criterio TEXT, ente_natura TEXT)")
-    conn.executemany("INSERT INTO tenders VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                 "importo_base REAL, ribasso REAL, ente_nome TEXT, anno INTEGER, criterio TEXT, ente_natura TEXT, "
+                 "ente_cf TEXT, provincia TEXT)")
+    conn.executemany("INSERT INTO tenders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                      [(f"C{i}", "lavori", "45261000-4", "LOMBARDIA", PROCEDURES[0], 1e5, 10.0, "E", 2024,
-                       CRITERI[0], "ENTE")
+                       CRITERI[0], "ENTE", "CF1", "MI")
                       for i in range(3)])
     conn.commit()
     conn.close()
@@ -168,6 +169,7 @@ def test_warmup_populates_cache(tmp_path, monkeypatch):
     cached = ta._history
     assert cached["regions"] == ["LOMBARDIA"] and cached["vectors"].shape == (3, 8)
     assert cached["criteri"] == [CRITERI[0]] and cached["ente_natura"] == {"E": "ENTE"}
+    assert cached["ente_keys"] == {"E": ("CF1", "MI")}
     assert ta.load_history() is cached
 
 
@@ -234,6 +236,15 @@ def test_gbm_fallback_to_median(history, tmp_path, monkeypatch):
     stats = ta.suggest(fields, history["vectors"][0], history | {"gbm": None})
     assert stats["model"] is False and stats["ribasso"] == stats["median"]
     assert "modello non disponibile" in ta.build_context(fields, stats, {})
+
+
+def test_suggest_passes_authority_keys_to_model(history, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ta, "predict_model", lambda _b, _t, _v, query, _q: seen.update(query) or 12.0)
+    fields = ta.normalize_fields(raw_fields(), BANDO, REGIONS, PROCEDURES, CRITERI)
+    ente = ta._fold(fields["ente"]["value"])
+    ta.suggest(fields, history["vectors"][0], history | {"ente_keys": {ente: ("CF9", "MI")}})
+    assert (seen["ente_cf"], seen["provincia"]) == ("CF9", "MI")
 
 
 def test_context_shows_model_and_median(history, tmp_path, monkeypatch):
