@@ -38,7 +38,7 @@ statistics are computed deterministically in Python, and an explanation containi
 absent from the computed context is discarded. On a temporal hold-out (train on
 \num{35492} awards from 2023--2024, test on \num{10556} awards from 2025), a gradient boosting model
 on notice-time features and leakage-controlled neighbour statistics reaches a mean absolute error
-of 6.64 percentage points (95\% bootstrap CI $[6.53, 6.77]$), against 7.45 for a tuned hybrid
+of 6.31 percentage points (95\% bootstrap CI $[6.20, 6.42]$), against 7.45 for a tuned hybrid
 nearest-neighbour method and 7.85 for a CPV$\times$region median baseline. We report the protocol,
 the leakage controls, per-band errors, ablations and the limits of what such a model can promise.
 \end{abstract}
@@ -196,7 +196,7 @@ The \code{gbm} estimator is scikit-learn's histogram gradient boosting regressor
 \end{equation}
 an additive model of regression trees estimating the conditional median. Training uses up to 1000
 iterations with early stopping on an internal 10\% validation fraction (patience 30). The feature
-vector $\mathbf{z}$ has 32 components, all available when the notice is published:
+vector $\mathbf{z}$ has 36 components, all available when the notice is published:
 \begin{itemize}
   \item seven categorical features: $c_2$, $c_3$, $c_5$, region, legal nature of the contracting
         authority, procedure type and award criterion, each encoded by the 250 most frequent
@@ -205,6 +205,9 @@ vector $\mathbf{z}$ has 32 components, all available when the notice is publishe
         flag derived from the subject;
   \item hybrid neighbour statistics $Q_{0.5}$, $Q_{0.25}$, $Q_{0.75}$ of Eq.~\eqref{eq:wq} with the
         tuned hybrid parameters, the top similarity $\max_j s_j$ and the \code{group} baseline;
+  \item the history of the contracting authority in the training rows (median, count and mean of
+        its past ribassi, the mean shrunk toward the training median with 5 pseudo-rows) and the
+        shrunk mean of its province;
   \item 16 principal components of the subject embedding.
 \end{itemize}
 
@@ -217,7 +220,7 @@ authority, the publication date and often the ribasso. The code therefore applie
   \item When building the training matrix, each row's own lot and all lots with the same
         (authority tax code, publication date) key are removed from its neighbour pool, which is
         enlarged beforehand by the size of the largest sibling group so that $P$ neighbours remain.
-  \item The \code{group} feature of training rows is computed out-of-fold over five folds assigned
+  \item The \code{group} and authority-history features of training rows are computed out-of-fold over five folds assigned
         by a hash (CRC-32) of the sibling key, so siblings always share a fold. This is ordinary
         stacking: test rows use the baseline fitted on all training rows.
   \item Category encoders and the PCA projection are fitted on training rows only.
@@ -257,7 +260,7 @@ Method & Selected parameters & Validation MAE \\
 \code{sem-knn} & $k=100$ & 8.884 \\
 \code{hybrid}  & $k=50$, $w_{\mathrm{cpv}}=1$, $w_{\mathrm{reg}}=3$, $w_{\mathrm{proc}}=1$,
                  $w_{\mathrm{imp}}=1$, $\beta=0$ & 8.113 \\
-\code{gbm}     & learning rate $0.05$, 63 leaf nodes, min.\ leaf size 100 & 7.318 \\
+\code{gbm}     & learning rate $0.05$, 31 leaf nodes, min.\ leaf size 100 & 6.817 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -294,8 +297,8 @@ Method & MAE & 95\% CI & MedAE & $\le 3$ pt (\%) & $\le 5$ pt (\%) \\
 \code{knn} & 8.73 & [8.59, 8.87] & 7.38 & 21.0 & 34.7 \\
 \code{sem-knn} & 8.30 & [8.17, 8.44] & 7.06 & 20.9 & 35.6 \\
 \code{hybrid} & 7.45 & [7.33, 7.58] & 6.00 & 26.1 & 42.6 \\
-\code{gbm} & \textbf{6.64} & [6.53, 6.77] & \textbf{5.16} & \textbf{32.1} & \textbf{48.8} \\
-\code{gbm-nocrit} & 7.01 & [6.89, 7.14] & 5.49 & 29.7 & 46.4 \\
+\code{gbm} & \textbf{6.31} & [6.20, 6.42] & \textbf{4.67} & \textbf{34.5} & \textbf{52.5} \\
+\code{gbm-nocrit} & 6.55 & [6.43, 6.68] & 4.90 & 33.0 & 50.9 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -304,14 +307,14 @@ Method & MAE & 95\% CI & MedAE & $\le 3$ pt (\%) & $\le 5$ pt (\%) \\
 (\code{knn}) barely improve on the global median, and pure text similarity (\code{sem-knn}) gains
 about half a point. The structured \code{group} median is a strong baseline (7.85), and the hybrid
 score, which combines the semantic pool with structured agreement, improves on it (7.45). The
-gradient boosting model is best on every metric: MAE 6.64, MedAE 5.16, with 32.1\% of predictions
-within 3 points and 48.8\% within 5. The paired differences are
+gradient boosting model is best on every metric: MAE 6.31, MedAE 4.67, with 34.5\% of predictions
+within 3 points and 52.5\% within 5. The paired differences are
 \begin{equation}
-  \Delta_{\text{gbm},\text{hybrid}} = -0.81\ [-0.89,\,-0.73],\qquad
-  \Delta_{\text{gbm},\text{group}} = -1.21\ [-1.30,\,-1.12],
+  \Delta_{\text{gbm},\text{hybrid}} = -1.14\ [-1.24,\,-1.05],\qquad
+  \Delta_{\text{gbm},\text{group}} = -1.54\ [-1.64,\,-1.45],
 \end{equation}
-both well away from zero. The test MAE of \code{gbm} (6.64) is lower than its validation MAE
-(7.32), which is plausible because the final model is trained on two years instead of one and
+both well away from zero. The test MAE of \code{gbm} (6.31) is lower than its validation MAE
+(6.82), which is plausible because the final model is trained on two years instead of one and
 the 2024 validation year has the large gap in the award criterion; we do not read more into it.
 
 \begin{table}[t]
@@ -328,20 +331,23 @@ Method & $<$\,150k & 150k--1M & 1M--5.38M & $>$\,5.38M \\
 \code{knn} & 8.45 & 8.59 & 9.34 & 9.27 \\
 \code{sem-knn} & 8.64 & 8.09 & 8.90 & 8.90 \\
 \code{hybrid} & 7.68 & 7.34 & 7.68 & 8.39 \\
-\code{gbm} & \textbf{7.24} & \textbf{6.59} & \textbf{6.51} & \textbf{7.44} \\
-\code{gbm-nocrit} & 7.34 & 6.96 & 6.98 & 7.81 \\
+\code{gbm} & \textbf{7.01} & \textbf{6.21} & \textbf{6.22} & 7.66 \\
+\code{gbm-nocrit} & 7.13 & 6.47 & 6.52 & \textbf{7.54} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\paragraph{Amount bands.} Table~\ref{tab:bands} shows that the ranking holds in every band. The
+\paragraph{Amount bands.} Table~\ref{tab:bands} shows that \code{gbm} is best in the three bands below the EU threshold;
+above it \code{gbm-nocrit} is slightly better (7.54 against 7.66), a difference well within the
+noise of 241 rows. The
 bulk of the test set lies between \texteuro\,150k and \texteuro\,1M. The smallest and largest bands are
 the hardest; the band above the EU threshold has only 241 rows, so its per-band MAE is noisy and
 no interval is reported for it.
 
-\paragraph{Ablation.} Removing the award criterion raises the MAE from 6.64 to 7.01. The marginal
+\paragraph{Ablation.} Removing the award criterion raises the MAE from 6.31 to 6.55. The marginal
 95\% intervals do not overlap, but no paired interval was computed for this pair, so we state the
-effect as a point difference of 0.37. Even without the criterion the model remains better than
+effect as a point difference of 0.24, smaller than before the authority-history features were added:
+the history of an authority partly encodes the criterion it usually adopts. Even without the criterion the model remains better than
 \code{hybrid} (7.45) and \code{group} (7.85) on the point estimate.
 
 \begin{table}[t]
@@ -353,20 +359,21 @@ of MAE (points) when the feature is permuted, 3 repeats.}
 \toprule
 Feature & Importance & Feature & Importance \\
 \midrule
-region            & 0.630 & CPV-5                      & 0.140 \\
-award criterion   & 0.474 & group baseline             & 0.101 \\
-neighbour median $Q_{0.5}$ & 0.472 & neighbour $Q_{0.75}$ & 0.074 \\
-procedure type    & 0.413 & authority legal nature     & 0.027 \\
-$\log I$          & 0.142 & neighbour $Q_{0.25}$       & 0.022 \\
+authority shrunk mean & 0.396 & region                & 0.191 \\
+award criterion   & 0.355 & CPV-5                      & 0.159 \\
+procedure type    & 0.351 & $\log I$                   & 0.122 \\
+authority median  & 0.331 & neighbour $Q_{0.75}$       & 0.085 \\
+province shrunk mean & 0.221 & neighbour median $Q_{0.5}$ & 0.075 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 \paragraph{What drives the model.} Table~\ref{tab:imp} lists permutation importances
-\cite{breiman2001,sklearn} computed on the validation split. Region dominates, followed by award
-criterion, the hybrid neighbour median and procedure type; amount and fine CPV matter less. This
-matches the tuned hybrid weights ($w_{\mathrm{reg}}=3$) and the known regional variation of
-discount levels. Permutation importances of correlated features (for instance the neighbour
+\cite{breiman2001,sklearn} computed on the validation split. The history of the contracting authority ranks first,
+followed by award criterion and procedure type; the province mean and region follow, and amount and
+fine CPV matter less. An authority's past ribassi summarise local conditions that the other
+features capture only coarsely; adding these features lowered the
+validation MAE from 7.32 to 6.82. Permutation importances of correlated features (for instance the neighbour
 statistics and the group baseline) share credit and should be read as indicative only.
 
 \section{System}\label{sec:system}
@@ -491,8 +498,8 @@ of the same tender are correlated, so the reported intervals are likely somewhat
 We presented a local assistant for setting the ribasso in Italian public works tenders, built on
 public ANAC data and designed so that every number is computed and tested in Python. A gradient
 boosting model with leakage-controlled neighbour features improves on structured and semantic
-baselines under a strict temporal hold-out, by 0.81 points of MAE over the best neighbour method
-and 1.21 over a CPV$\times$region median, with paired bootstrap intervals excluding zero. The same
+baselines under a strict temporal hold-out, by 1.14 points of MAE over the best neighbour method
+and 1.54 over a CPV$\times$region median, with paired bootstrap intervals excluding zero. The same
 code runs in production, behind field provenance and a numeric guard on generated text. The
 remaining error is substantial and largely due to factors absent from the data; future work
 includes grouped resampling for the intervals, conversation-aware refinement of a suggestion, and

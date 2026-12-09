@@ -24,10 +24,10 @@ training years. The error is the absolute error in percentage points of discount
 | Median by CPV × region | 7.85 [7.73, 7.98] | 6.36 | 39.5% |
 | Semantic kNN (k = 100) | 8.30 [8.17, 8.44] | 7.06 | 35.6% |
 | Hybrid kNN | 7.45 [7.33, 7.58] | 6.00 | 42.6% |
-| **Gradient boosting** | **6.64 [6.53, 6.77]** | **5.16** | **48.8%** |
+| **Gradient boosting** | **6.31 [6.20, 6.42]** | **4.67** | **52.5%** |
 
 The confidence intervals come from a paired bootstrap with 1,000 resamples. Gradient boosting
-improves on hybrid kNN by 0.81 points [0.73, 0.89]. All features are known when the notice is
+improves on hybrid kNN by 1.14 points [1.05, 1.24]. All features are known when the notice is
 published, and a test fails if a post-award field enters the feature set.
 
 ## How it works
@@ -46,9 +46,9 @@ flowchart LR
   against the text and marks it *confirmed*, *inferred* or *missing*.
 - **Retrieval.** A semantic pool built from bge-m3 embeddings of the subject is reweighted by CPV
   code, region, procedure type and amount.
-- **Estimate.** Gradient boosting runs on notice-time features plus neighbour statistics. If the
-  model is unavailable, the weighted neighbour median is used instead. Percentiles and the bid
-  amount are plain Python.
+- **Estimate.** Gradient boosting runs on notice-time features, neighbour statistics and the past
+  discounts of the same contracting authority and province. If the model is unavailable, the
+  weighted neighbour median is used instead. Percentiles and the bid amount are plain Python.
 - **Numeric guard.** If the LLM's explanation contains any number that is not in the computed
   context, the explanation is replaced by a template.
 - **Same code offline and online.** The agent imports its retrieval and feature code from the
